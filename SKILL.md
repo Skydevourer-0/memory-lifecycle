@@ -6,24 +6,27 @@ description: Use when writing or editing memory .md files, running sync-memory t
 
 Pure Markdown body files, no frontmatter. Metadata lives in script-owned `metadata.jsonl`.
 Model sets metadata through CLI gates; script validates and writes.
-Data is shared between Claude Code and Codex (`~/.cc-switch/memory/`).
+Data is shared between Claude Code, Codex, and ZCode (`~/.cc-switch/memory/`).
 
-Define: `$SM = python $HOME/.cc-switch/skills/memory-lifecycle/scripts/memory-sync.py`
+Define: `$SM = python $HOME/.cc-switch/skills/custom/memory-lifecycle/scripts/memory-sync.py`
 
 ## Platforms
 
-- Claude Code: `python $HOME/.cc-switch/skills/memory-lifecycle/.claude/install.py`
-- Codex: `python $HOME/.cc-switch/skills/memory-lifecycle/.codex/install.py`
-- Auto-detect (any end installed): `python $HOME/.cc-switch/skills/memory-lifecycle/scripts/install.py`
+- Claude Code: `python $HOME/.cc-switch/skills/custom/memory-lifecycle/.claude/install.py`
+- Codex: `python $HOME/.cc-switch/skills/custom/memory-lifecycle/.codex/install.py`
+- ZCode: `python $HOME/.cc-switch/skills/custom/memory-lifecycle/.zcode/install.py`
+- Auto-detect (any end installed): `python $HOME/.cc-switch/skills/custom/memory-lifecycle/scripts/install.py`
 
-Both ends share the same data and the same commands. Codex requires `/hooks`
+All three ends share the same data and the same commands. Codex requires `/hooks`
 approval after install, and again after any reinstall (command paths are re-hashed).
+ZCode has no trust gate — configuration-file hooks run once `hooks.enabled: true`
+(the installer sets it).
 
 ## Storage
 
 | Scope | Memory .md | Hot-list target |
 |-------|-----------|-----------------|
-| Global | `~/.cc-switch/memory/global/<slug>.md` | `~/.claude/CLAUDE.md` + `~/.codex/AGENTS.md` (marker blocks, dual-end) |
+| Global | `~/.cc-switch/memory/global/<slug>.md` | `~/.claude/CLAUDE.md` + `~/.codex/AGENTS.md` + `~/.zcode/AGENTS.md` (marker blocks; ZCode target only when `~/.zcode` exists) |
 | Project | `~/.cc-switch/memory/projects/<project-slug>/<slug>.md` | `<mem-dir>/HOTLIST.md` (SessionStart hook injects it) |
 
 `<slug>` (memory file): kebab-case only — `[a-z0-9]+(-[a-z0-9]+)*`. No underscores. Sync rejects invalid slugs.
@@ -33,23 +36,39 @@ e.g. `C:\Users\a\proj` → `c-users-a-proj`, memories at
 `~/.cc-switch/memory/projects/c-users-a-proj/`.
 
 Scope auto-detect: walk upward from CWD to `.git` (a `.git` file counts, e.g.
-worktrees/submodules) → project. Paths under `~/.claude/` and
-`~/.cc-switch/skills/` are always global. No `.git` found → global.
+worktrees/submodules) → project. Paths under `~/.claude/`, `~/.zcode/skills/`,
+`~/.agents/skills/`, `~/.config/opencode/skills/`, and `~/.cc-switch/skills/` are
+always global. No `.git` found → global.
 
 ## Recall
 
 1. **HOT** — Top-scored links auto-written into `<!-- memory-index:start/end -->` managed blocks.
-   Global → both `~/.claude/CLAUDE.md` (Claude auto-loads) and `~/.codex/AGENTS.md`
-   (Codex auto-loads; created on first sync if missing). Project →
-   `~/.cc-switch/memory/projects/<slug>/HOTLIST.md`, injected into the session by the
-   SessionStart hook (`startup|resume|clear|compact`). No action needed.
+   Global → `~/.claude/CLAUDE.md` (Claude auto-loads), `~/.codex/AGENTS.md`
+   (Codex auto-loads), and `~/.zcode/AGENTS.md` (ZCode auto-loads; created on
+   first sync if missing, skipped entirely when no `~/.zcode` home exists).
+   Project → `~/.cc-switch/memory/projects/<slug>/HOTLIST.md`, injected into the
+   session by the SessionStart hook (`startup|resume|clear|compact`). No action needed.
 2. **WARM** — Before non-trivial tasks, grep INDEX.md for `read-when` phrases. One file per scope.
+
+Scoring is **Effective Importance (EI)**: `base(importance) x access(recall/hint
+frequency) x decay(30-day half-life) x edge(graph connectivity)`. `importance`
+(default 3) is the only field set by hand; access/decay/edges are tracked/derived
+automatically. Entity edges auto-link on sync when two memories share a technical
+entity (regex + dictionary extraction).
 
 Known limits (Codex): if `~/.codex/AGENTS.override.md` exists it takes precedence over
 `AGENTS.md` and the hot list is not loaded; AGENTS.md merging is capped at 32 KiB
 (the hot list is ~1200 chars, appended at the end — impact negligible). After Codex
 `/clear`, the global hot list returns on the next startup (project HOTLIST re-injects
 via SessionStart).
+
+Known limits (ZCode): the hot list lands in `~/.zcode/AGENTS.md` (user-scope
+instructions, injected first, before any workspace `AGENTS.md`). ZCode hooks have
+no per-path filter, so PostToolUse fires on EVERY Write|Edit call — the script's
+fast pre-filter (payload must contain "memory") keeps no-ops at interpreter floor.
+ZCode accepts no `if` field on hooks and drops `args` from `type: "command"`
+entries, so the installer registers `type: "process"` (args vector, no shell).
+Hook execution is recorded in the ZCode log (outcome, duration, error preview).
 
 ## Lifecycle
 
@@ -63,9 +82,10 @@ PostToolUse hook fires.
 ### 2. Hook: sync-and-hint
 
 PostToolUse hook runs `$SM sync-and-hint` once per tool call. It parses the payload
-(Claude `tool_input.file_path` or Codex `apply_patch` `*** (Update|Add|Delete) File:`
-lines), syncs the affected memory scope, then emits a **soft, non-blocking
-additionalContext hint** (exit 0, no emoji, no blocking review). Up to 3 hints per call.
+(Claude/ZCode `tool_input.file_path` — ZCode aliases apply_patch onto the Write/Edit
+matchers — or Codex `apply_patch` `*** (Update|Add|Delete) File:` lines), syncs the
+affected memory scope, then emits a **soft, non-blocking additionalContext hint**
+(exit 0, no emoji, no blocking review). Up to 3 hints per call.
 
 Claude-side PostToolUse entries (one per Write/Edit/MultiEdit) carry an
 `if: "<Tool>(*.md)"` filter so non-markdown writes never spawn the hook. The
@@ -95,7 +115,10 @@ $SM set-metadata <slug> <<'EOF'
 {
   "description": "...",
   "read_when": ["...", "..."],
-  "references": ["other-slug", "global:cross-scope-slug"]
+  "references": ["other-slug", "global:cross-scope-slug"],
+  "importance": 3,
+  "entities": ["react", "sqlite"],
+  "tags": ["frontend", "storage"]
 }
 EOF
 ```
@@ -109,6 +132,9 @@ Duplicate `read_when` phrases warn but do not block.
 | `description` | >= 20 non-whitespace chars. NOT in blacklist (TBD, TODO, placeholder, WIP, draft, 待补充, 记住, 记一下, 重要, 备忘, 笔记, 总结, 概述, 相关信息). NOT boilerplate (EN/中文模板). | 2 |
 | `read_when` | 1–8 phrases. Each: >= 2 words OR >= 10 chars. No stopword-only. No blacklisted. | 2 |
 | `references` | Max 10. No self-ref. Every target must exist. `global:` prefix for cross-scope. Duplicates silently deduped. | 1 |
+| `importance` | Int 1-5 (default 3). EI base weight: 5->1.0, 4->0.8, 3->0.5, 2->0.3, 1->0.15. | 2 |
+| `entities` | List of strings (max 50). Auto-extracted on sync; set manually to override. Feeds entity-graph auto-link. | 2 |
+| `tags` | List of strings (max 20). Free-form. | 2 |
 
 ## Remove
 
@@ -131,13 +157,18 @@ $SM delete <slug> --dry-run # preview only
 Once per end:
 
 ```
-python $HOME/.cc-switch/skills/memory-lifecycle/.claude/install.py   # Claude Code
-python $HOME/.cc-switch/skills/memory-lifecycle/.codex/install.py    # Codex (+ /hooks trust)
+python $HOME/.cc-switch/skills/custom/memory-lifecycle/.claude/install.py   # Claude Code
+python $HOME/.cc-switch/skills/custom/memory-lifecycle/.codex/install.py    # Codex (+ /hooks trust)
+python $HOME/.cc-switch/skills/custom/memory-lifecycle/.zcode/install.py    # ZCode
 ```
 
-Registers in `~/.claude/settings.json` / `<codex-home>/hooks.json`:
-- PostToolUse (`Write|Edit|MultiEdit` / `apply_patch`, no pathPattern) → `$SM sync-and-hint`
+Registers in `~/.claude/settings.json` / `<codex-home>/hooks.json` /
+`~/.zcode/cli/config.json` (`hooks.enabled: true` + `hooks.events.*`):
+- PostToolUse (`Write|Edit|MultiEdit` / `apply_patch`, no path filter) → `$SM sync-and-hint`
 - SessionStart (`startup|resume|clear|compact`) → `$SM session-start`
+
+The ZCode installer writes `type: "process"` entries (args vector, no shell) —
+ZCode's `type: "command"` accepts no `args` field and drops mixed-field hooks.
 
 Creates `~/.cc-switch/memory/global/` and `projects/`. Global hot-list skeletons
 (CLAUDE.md / AGENTS.md) are created lazily on the first global sync.

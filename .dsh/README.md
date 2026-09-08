@@ -6,5 +6,5 @@ session start and inject the project HOTLIST as context.
 
 Does NOT use a hook bridge and does NOT change scripts/memory-sync.py.
 
-Install (replace the path with this directory's absolute path):
-  dsh plugin add link:$HOME/.cc-switch/skills/custom/memory-lifecycle/.dsh
+Install (replace <repo> with this repository's clone path):
+  dsh plugin --profile web add link:<repo>/.dsh

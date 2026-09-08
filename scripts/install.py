@@ -53,17 +53,69 @@ def profile_has_dsh_mnemon(profile_dir):
     bundles = (pkg.get("dsh") or {}).get("profile", {}).get("bundles") or []
     return "dsh-mnemon" in deps or "dsh-mnemon" in bundles
 
+def mnemon_cli_path(env=None):
+    """Locate the mnemon CLI the same way the bridge's findMnemonCommand does.
+
+    The bridge (`.dsh/bridge/lib/cli.js`) does not rely on PATH alone — it also
+    checks the MNEMON_CLI_PATH override and common install roots (Go bin,
+    homebrew, etc.). This keeps the --dsh preflight from false-failing when
+    mnemon is installed but not on PATH (e.g. ~/go/bin/mnemon.exe on Windows).
+    Returns the executable path, or None.
+    """
+    env = env if env is not None else os.environ
+
+    def executable(path):
+        if os.name == "nt":
+            return os.path.isfile(path)
+        return os.path.isfile(path) and os.access(path, os.X_OK)
+
+    # 1. explicit MNEMON_CLI_PATH override
+    env_path = (env.get("MNEMON_CLI_PATH") or "").strip()
+    if env_path:
+        env_path = os.path.expanduser(env_path)
+        if executable(env_path):
+            return env_path
+
+    # 2. PATH (shutil.which already honors PATHEXT on Windows)
+    found = shutil.which("mnemon", path=env.get("PATH") or env.get("Path") or "")
+    if found:
+        return found
+
+    # 3. common install roots (mirrors bridge findMnemonCommand)
+    home = os.path.expanduser(env.get("HOME") or env.get("USERPROFILE") or "~")
+    candidates = []
+    if os.name == "nt":
+        gobin = (env.get("GOBIN") or "").strip()
+        if gobin and os.path.isabs(gobin):
+            candidates.append(os.path.join(gobin, "mnemon.exe"))
+        gopath = (env.get("GOPATH") or "").strip()
+        go_root = gopath.split(os.pathsep)[0] if gopath else os.path.join(home, "go")
+        candidates.append(os.path.join(go_root, "bin", "mnemon.exe"))
+        local_app_data = (env.get("LOCALAPPDATA") or "").strip()
+        if local_app_data and os.path.isabs(local_app_data):
+            candidates.append(os.path.join(local_app_data, "Programs", "mnemon", "mnemon.exe"))
+        program_files = (env.get("ProgramFiles") or "").strip()
+        if program_files and os.path.isabs(program_files):
+            candidates.append(os.path.join(program_files, "mnemon", "mnemon.exe"))
+    else:
+        for p in ("~/.local/bin/mnemon", "/opt/homebrew/bin/mnemon", "/usr/local/bin/mnemon", "/usr/bin/mnemon"):
+            candidates.append(os.path.expanduser(p))
+    for candidate in candidates:
+        if executable(candidate):
+            return candidate
+    return None
+
 
 def _install_dsh(profile):
     """Install the memory-lifecycle DSH bundles (hook + bridge) into a dsh profile.
 
     Blocking preconditions (fail with an actionable message, not silently):
-      1. the mnemon CLI must be on PATH (the bridge shells out to it);
+      1. the mnemon CLI must be discoverable (PATH, MNEMON_CLI_PATH, or common install roots);
       2. dsh-mnemon must already be a dependency of the profile (it provides the
          Memory Space the bridge syncs into).
     """
-    if shutil.which("mnemon") is None:
-        print("ERROR: mnemon CLI not found on PATH.", file=sys.stderr)
+    if mnemon_cli_path() is None:
+        print("ERROR: mnemon CLI not found (checked PATH, MNEMON_CLI_PATH, and common install roots).", file=sys.stderr)
         print("  Install it first (the bridge invokes mnemon import/link/forget).", file=sys.stderr)
         return 1
 

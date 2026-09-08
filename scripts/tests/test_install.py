@@ -328,3 +328,44 @@ class TestDshInstaller(unittest.TestCase):
         import install as inst
         self.assertFalse(inst.profile_has_dsh_mnemon(os.path.join(self.dsh_home, "profiles", "web")))
 
+    def _fake_mnemon(self, dir_path):
+        exe = "mnemon.exe" if os.name == "nt" else "mnemon"
+        path = os.path.join(dir_path, exe)
+        _write(path, "#!/bin/sh\n")
+        if os.name != "nt":
+            os.chmod(path, 0o755)
+        return path
+
+    def test_mnemon_cli_path_none(self):
+        import install as inst
+        env = {"HOME": self.home, "USERPROFILE": self.home, "PATH": ""}
+        self.assertIsNone(inst.mnemon_cli_path(env))
+
+    def test_mnemon_cli_path_go_bin(self):
+        import install as inst
+        bin_dir = os.path.join(self.home, "go", "bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        expected = self._fake_mnemon(bin_dir)
+        env = {"HOME": self.home, "USERPROFILE": self.home, "PATH": ""}
+        self.assertEqual(inst.mnemon_cli_path(env), expected)
+
+    def test_mnemon_cli_path_env_override(self):
+        import install as inst
+        bin_dir = os.path.join(self.home, "bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        expected = self._fake_mnemon(bin_dir)
+        env = {"HOME": self.home, "USERPROFILE": self.home, "PATH": "",
+               "MNEMON_CLI_PATH": expected}
+        self.assertEqual(inst.mnemon_cli_path(env), expected)
+
+    def test_mnemon_cli_path_from_path(self):
+        import install as inst
+        bin_dir = os.path.join(self.home, "bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        expected = self._fake_mnemon(bin_dir)
+        env = {"HOME": self.home, "USERPROFILE": self.home, "PATH": bin_dir}
+        # shutil.which on Windows returns the PATHEXT casing (e.g. .EXE); compare
+        # by file identity so the assertion is case-insensitive.
+        found = inst.mnemon_cli_path(env)
+        self.assertTrue(found and os.path.samefile(found, expected))
+

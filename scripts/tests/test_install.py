@@ -299,12 +299,12 @@ class TestDshInstaller(unittest.TestCase):
     def test_profile_path_uses_dsh_home_env(self):
         import install as inst
         p = inst.dsh_profile_path("web", {"DSH_HOME": "/tmp/x"})
-        self.assertEqual(p, "/tmp/x/profiles/web")
+        self.assertEqual(p, os.path.join("/tmp/x", "profiles", "web"))
 
     def test_profile_path_defaults_home_dsh(self):
         import install as inst
         p = inst.dsh_profile_path("web", {"HOME": "/home/u"})
-        self.assertEqual(p, "/home/u/.dsh/profiles/web")
+        self.assertEqual(p, os.path.join("/home/u", ".dsh", "profiles", "web"))
 
     def test_profile_has_dsh_mnemon_true(self):
         import install as inst

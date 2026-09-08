@@ -360,6 +360,28 @@ class TestValidationGates(unittest.TestCase):
             common.validate_references(["global:security"], {"known"}, {"security"}).get("error")
         )
 
+    def test_references_typed_dict_accepted(self):
+        self.assertIsNone(
+            common.validate_references([{"to": "known", "type": "causal", "weight": 0.8}], {"other"}, {"known"}).get("error")
+        )
+
+    def test_references_typed_dict_unknown_type_rejected(self):
+        self.assertIsNotNone(
+            common.validate_references([{"to": "known", "type": "spatial"}], {"other"}, {"known"}).get("error")
+        )
+
+    def test_references_typed_dict_weight_out_of_range_rejected(self):
+        self.assertIsNotNone(
+            common.validate_references([{"to": "known", "type": "semantic", "weight": 2}], {"other"}, {"known"}).get("error")
+        )
+
+    def test_set_metadata_accepts_typed_dict(self):
+        result = common.validate_set_metadata_json(
+            {"references": [{"to": "known", "type": "causal", "weight": 0.8}]},
+            "cur", {"known"}, {"global"}
+        )
+        self.assertNotIn("errors", result)
+
 
 class TestScoring(unittest.TestCase):
     def test_score_with_references(self):
@@ -626,3 +648,32 @@ class TestValidateSetMetadataJson(unittest.TestCase):
             "my-slug", {"my-slug"}, None
         )
         self.assertEqual(result, {})
+
+
+class TestBackfill(unittest.TestCase):
+    def test_backfill_importance_null_to_3(self):
+        changed, e = common.backfill_entry({"name": "a", "description": "d", "read_when": [], "references": []})
+        self.assertTrue(changed)
+        self.assertEqual(e["importance"], 3)
+
+    def test_backfill_importance_present_unchanged(self):
+        changed, e = common.backfill_entry({"name": "a", "description": "d", "read_when": [], "references": [], "importance": 5, "source": "agent"})
+        self.assertFalse(changed)
+        self.assertEqual(e["importance"], 5)
+
+    def test_backfill_source_native_to_agent_with_origin(self):
+        changed, e = common.backfill_entry({"name": "a", "description": "d", "read_when": [], "references": [], "source": "native"})
+        self.assertTrue(changed)
+        self.assertEqual(e["source"], "agent")
+        self.assertEqual(e.get("origin"), "native")
+
+    def test_backfill_source_null_to_agent_no_origin(self):
+        changed, e = common.backfill_entry({"name": "a", "description": "d", "read_when": [], "references": []})
+        self.assertEqual(e["source"], "agent")
+        self.assertNotIn("origin", e)
+
+    def test_backfill_already_migrated_idempotent(self):
+        e = {"name": "a", "description": "d", "read_when": [], "references": [], "importance": 3, "source": "agent", "origin": "native"}
+        changed, out = common.backfill_entry(e)
+        self.assertFalse(changed)
+        self.assertEqual(out, e)

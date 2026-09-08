@@ -80,7 +80,7 @@ def _install_dsh(profile):
         return 1
 
     hook = os.path.join(SKILL_ROOT, ".dsh")
-    bridge = os.path.join(SKILL_ROOT, "bridge")
+    bridge = os.path.join(SKILL_ROOT, ".dsh", "bridge")
     print(f"Installing into dsh profile {profile!r}:")
     print(f"  {dsh} plugin --profile {profile} add link:{hook}")
     rc = subprocess.call([dsh, "plugin", "--profile", profile, "add", f"link:{hook}"])

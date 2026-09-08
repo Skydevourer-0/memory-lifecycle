@@ -41,6 +41,9 @@ python $HOME/.cc-switch/skills/custom/memory-lifecycle/.codex/install.py
 
 # 自动检测环境(装了哪端装哪端)
 python $HOME/.cc-switch/skills/custom/memory-lifecycle/scripts/install.py
+
+# DSH(安装 hook + mnemon 同步 bridge 两个 bundle)
+python $HOME/.cc-switch/skills/custom/memory-lifecycle/scripts/install.py --dsh [--profile web]
 ```
 
 - 创建 `~/.cc-switch/memory/global/` 与 `projects/`

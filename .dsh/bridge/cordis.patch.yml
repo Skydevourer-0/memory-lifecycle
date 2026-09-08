@@ -1,0 +1,20 @@
+# mnemon-lifecycle-bridge bundle patch.
+# cliPath is left empty = auto-detect (same rules as dsh-mnemon). Set it to an absolute
+# path if the mnemon binary is not auto-detectable in the DSH host process, e.g.:
+#   cliPath: 'C:/Users/you/.cc-switch/memory-eval/mnemon-bin/mnemon.exe'
+- insert:
+    - id: mnemon-lifecycle-bridge
+      name: 'mnemon-lifecycle-bridge'
+      config:
+        enabled: true
+        memoryDir: '~/.cc-switch/memory'
+        storeId: 'memory-lifecycle'
+        bridgeTag: 'bridge:memory-lifecycle'
+        cliSource: 'memory-lifecycle'
+        contentMode: 'description'
+        storageScope: 'global'
+        dataDir: ''
+        cliPath: ''
+        importBatchSize: 20
+        timeoutMs: 10000
+        syncOnSessionStart: true

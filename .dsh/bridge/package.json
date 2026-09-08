@@ -1,0 +1,22 @@
+{
+  "name": "mnemon-lifecycle-bridge",
+  "version": "0.2.0",
+  "type": "module",
+  "main": "lib/index.js",
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "scripts"
+  ],
+  "description": "Deterministically sync memory-lifecycle markdown memories into dsh-mnemon memory-spaces via the native mnemon CLI (no LLM, no assist). Host-only; zero bare-specifier imports.",
+  "license": "MIT",
+  "peerDependencies": {
+    "dsh-mnemon": "^0.4.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

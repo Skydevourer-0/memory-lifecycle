@@ -10,21 +10,25 @@ into **dsh-mnemon** memory-spaces (mnemon-native SQLite) so mnemon's graph recal
 
 ## Install
 
-Local link (development). Install into the **web profile** — that is where
-`dsh-mnemon` (recall/writeback) runs; the desktop profile has no mnemon stack,
-so a bridge installed there syncs into a store nothing reads:
+This bridge is part of the **memory-lifecycle** repository (`.dsh/bridge/`); it
+is distributed with that repo, not as a standalone package. Install into the
+**web profile** — that is where `dsh-mnemon` (recall/writeback) runs; the
+desktop profile has no mnemon stack, so a bridge installed there syncs into a
+store nothing reads.
+
+Prerequisites (the installer checks these, failing loudly rather than silently):
+- the `mnemon` CLI must be on PATH;
+- `dsh-mnemon` must already be installed in the target profile.
 
 ```sh
-# Linux
-dsh plugin --profile web add link:$HOME/.cc-switch/plugins/mnemon-lifecycle-bridge
-# Windows
-dsh plugin --profile web add link:C:/Users/<you>/.cc-switch/plugins/mnemon-lifecycle-bridge
+# after cloning the memory-lifecycle repo
+dsh plugin --profile web add link:<repo>/.dsh/bridge
 ```
 
-GitHub (distribution; source == build artifact, no `prepare`/build step needed — `lib/` is committed):
+Equivalently, from the repo root:
 
 ```sh
-dsh plugin --profile web add github:<owner>/mnemon-lifecycle-bridge
+python scripts/install.py --dsh [--profile web]   # installs hook + bridge
 ```
 
 Then restart the profile. The plugin registers `/mnemon-bridge sync` and `/mnemon-bridge status`.

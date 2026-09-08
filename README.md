@@ -33,14 +33,17 @@
 
 ```bash
 # Claude Code
-python $HOME/.cc-switch/skills/memory-lifecycle/.claude/install.py
+python $HOME/.cc-switch/skills/custom/memory-lifecycle/.claude/install.py
 
 # Codex
-python $HOME/.cc-switch/skills/memory-lifecycle/.codex/install.py
+python $HOME/.cc-switch/skills/custom/memory-lifecycle/.codex/install.py
 # 然后运行 /hooks 批准注册的命令;重装(命令路径变化)后需重新批准
 
 # 自动检测环境(装了哪端装哪端)
-python $HOME/.cc-switch/skills/memory-lifecycle/scripts/install.py
+python $HOME/.cc-switch/skills/custom/memory-lifecycle/scripts/install.py
+
+# DSH(安装 hook + mnemon 同步 bridge 两个 bundle)
+python $HOME/.cc-switch/skills/custom/memory-lifecycle/scripts/install.py --dsh [--profile web]
 ```
 
 - 创建 `~/.cc-switch/memory/global/` 与 `projects/`
@@ -56,7 +59,7 @@ python $HOME/.cc-switch/skills/memory-lifecycle/scripts/install.py
 
 ```bash
 # 定义命令缩写
-SM="python $HOME/.cc-switch/skills/memory-lifecycle/scripts/memory-sync.py"
+SM="python $HOME/.cc-switch/skills/custom/memory-lifecycle/scripts/memory-sync.py"
 
 # 写一条记忆(纯 Markdown,无 frontmatter),必须用 Write/Edit/MultiEdit 或 apply_patch
 # ~/.cc-switch/memory/global/网络排查.md

@@ -1,0 +1,13 @@
+# Normalize line endings across platforms: store LF in the repo, check out
+# CRLF on Windows and LF elsewhere. text=auto lets git detect text vs binary.
+* text=auto
+
+# Explicit text types (git auto-detects most, but be explicit for clarity)
+*.py text
+*.js text
+*.mjs text
+*.md text
+*.yml text
+*.yaml text
+*.json text
+*.sh text

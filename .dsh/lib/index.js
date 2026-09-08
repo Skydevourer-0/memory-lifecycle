@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 
 export const name = "memory-lifecycle-dsh";
@@ -11,7 +11,10 @@ const SOURCE = { kind: "plugin", plugin: "memory-lifecycle-dsh" };
 function userMessage(text) {
   return { id: randomUUID(), role: "user", content: [{ type: "text", text }], source: SOURCE };
 }
-const MEMORY_SYNC_PY = join(homedir(), ".cc-switch", "skills", "memory-lifecycle", "scripts", "memory-sync.py");
+// Resolve memory-sync.py relative to THIS plugin file (.dsh/lib), not a hardcoded
+// ~/.cc-switch/skills/custom/... path — the repo can be cloned anywhere.
+const REPO_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url)))); // .dsh/lib -> repo root
+const MEMORY_SYNC_PY = join(REPO_ROOT, "scripts", "memory-sync.py");
 
 function run(file, args, cwd) {
   return new Promise((resolve, reject) => {

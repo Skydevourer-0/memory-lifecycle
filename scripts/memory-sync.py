@@ -311,7 +311,8 @@ def _import_native_memory(scope_file, base_cwd):
     existing = metadata.get(slug)
 
     if existing is not None:
-        if existing.get("source") != NATIVE_SOURCE:
+        native_owned = existing.get("origin") == "native" or existing.get("source") == NATIVE_SOURCE
+        if not native_owned:
             return False, f"memory '{slug}' already managed manually; native copy left as-is"
         if existing.get("imported_description") and existing.get("description") != existing.get("imported_description"):
             return False, f"memory '{slug}' curated by user; native copy left as-is"
@@ -322,7 +323,8 @@ def _import_native_memory(scope_file, base_cwd):
         "description": description,
         "read_when": _synthesize_read_when(slug, description),
         "references": (existing or {}).get("references", []),
-        "source": NATIVE_SOURCE,
+        "source": "agent",
+        "origin": "native",
         "imported_description": description,
     }
     common.write_metadata(jsonl_path, slug, entry)
@@ -1135,7 +1137,7 @@ def _usage_demo_script(emit):
     emit()
     emit("以下命令可在任何已安装 memory-lifecycle 的机器上复现:")
     emit()
-    emit('1. 定义命令缩写:`SM="python $HOME/.cc-switch/skills/memory-lifecycle/scripts/memory-sync.py"`')
+    emit('1. 定义命令缩写:`SM="python $HOME/.cc-switch/skills/custom/memory-lifecycle/scripts/memory-sync.py"`')
     emit("2. 查看全景统计:`$SM display --view stats`")
     emit("3. 生成知识图谱(贴 Feishu 自动渲染):`$SM display --view graph`")
     emit("4. 查看积累时间线:`$SM display --view timeline`")
@@ -1386,6 +1388,34 @@ def _run_hook_command(fn, *args):
         return 0
 
 
+
+
+def cmd_backfill():
+    """One-time idempotent metadata backfill for the mnemon bridge (A5/A6):
+    importance null -> 3; source native -> agent (+origin:native), null -> agent.
+    Walks every scope under ~/.cc-switch/memory. Returns exit code."""
+    root = os.path.expanduser("~/.cc-switch/memory")
+    jsonls = []
+    if os.path.isdir(root):
+        for dirpath, _dirs, files in os.walk(root):
+            if "metadata.jsonl" in files:
+                jsonls.append(os.path.join(dirpath, "metadata.jsonl"))
+    changed_total = 0
+    for jsonl in sorted(jsonls):
+        meta = common.read_metadata(jsonl)
+        entries = list(meta.values())
+        any_changed = False
+        for entry in entries:
+            changed, new_entry = common.backfill_entry(entry)
+            if changed:
+                meta[entry["name"]] = new_entry
+                any_changed = True
+                changed_total += 1
+        if any_changed:
+            common.write_all_metadata(jsonl, meta)
+    print(f"backfill: {changed_total} entry(s) updated across {len(jsonls)} metadata file(s)")
+    return 0
+
 def main():
     parser = argparse.ArgumentParser(prog="sync-memory", description="Memory lifecycle sync engine (Claude Code + Codex + ZCode)")
     sub = parser.add_subparsers(dest="command")
@@ -1414,6 +1444,7 @@ def main():
     sub.add_parser("session-start", help="SessionStart hook: inject project HOTLIST.md via additionalContext")
     sub.add_parser("migrate", help="Migrate old ~/.claude data into ~/.cc-switch (idempotent)")
     sub.add_parser("import-native", help="Backfill native auto-memory for the current project into the managed store")
+    sub.add_parser("backfill", help="Idempotent metadata backfill for mnemon bridge (importance/source)")
     args = parser.parse_args()
     _reconfigure_utf8()  # 所有模式统一 UTF-8 输出,避免 Windows GBK locale 破坏管道消费者
 
@@ -1426,6 +1457,9 @@ def main():
 
     if args.command == "import-native":
         return cmd_import_native()
+
+    if args.command == "backfill":
+        return cmd_backfill()
 
     # Hook payload parsing. Commands that run only as hooks block-read with a
     # short timeout; dual-use commands peek for already-buffered data.

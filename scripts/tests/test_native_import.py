@@ -97,7 +97,8 @@ class TestHookIngestion(NativeImportBase):
         self.assertNotIn("---", md[:5])  # frontmatter stripped
         meta = self._read_metadata(os.path.join(".cc-switch", "memory", "projects", slug))
         entry = meta["alpha-topic"]
-        self.assertEqual(entry["source"], "native")
+        self.assertEqual(entry["source"], "agent")
+        self.assertEqual(entry.get("origin"), "native")
         self.assertEqual(entry["imported_description"], "Alpha topic memory about project internals")
         self.assertTrue(entry["read_when"])
         # INDEX rebuilt

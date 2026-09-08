@@ -269,11 +269,16 @@ def validate_read_when(phrases):
     return {}
 
 
+VALID_REF_TYPES = {"entity", "causal", "temporal", "semantic"}
+
 def validate_references(refs, current_scope_slugs, global_slugs=None, current_slug=None):
     """Return {'error': msg} or {} on success.
     current_scope_slugs is the full set of slugs in the current scope
     (including the slug being validated). Self-reference is detected
     when a ref matches current_slug.
+
+    A reference may be a legacy string slug ("other" or "global:other") or a
+    typed dict {"to": slug, "type": entity|causal|temporal|semantic, "weight": 0..1}.
     """
     if len(refs) > 10:
         return {"error": "references: max 10 refs"}
@@ -281,7 +286,18 @@ def validate_references(refs, current_scope_slugs, global_slugs=None, current_sl
     if global_slugs:
         all_slugs.update(f"global:{s}" for s in global_slugs)
     for ref in refs:
-        normalized = ref.strip()
+        if isinstance(ref, dict):
+            rtype = str(ref.get("type", "") or "").strip()
+            if rtype not in VALID_REF_TYPES:
+                return {"error": f"references: invalid type '{rtype}' (expected entity|causal|temporal|semantic)"}
+            weight = ref.get("weight", 0.5)
+            if not isinstance(weight, (int, float)) or isinstance(weight, bool) or not (0 <= weight <= 1):
+                return {"error": "references: weight must be a number in [0,1]"}
+            normalized = str(ref.get("to", "") or "").strip()
+        else:
+            normalized = ref.strip()
+        if normalized == "":
+            return {"error": "references: empty target"}
         if current_slug and normalized == current_slug:
             return {"error": f"references: self-reference to '{normalized}'"}
         found = normalized in all_slugs
@@ -291,6 +307,7 @@ def validate_references(refs, current_scope_slugs, global_slugs=None, current_sl
         if not found:
             return {"error": f"references: unknown slug '{normalized}'"}
     return {}
+
 
 
 def validate_set_metadata_json(data, slug, current_scope_slugs, global_slugs=None):
@@ -311,10 +328,11 @@ def validate_set_metadata_json(data, slug, current_scope_slugs, global_slugs=Non
             if result.get("error"):
                 errors.append(result["error"])
     if "references" in data:
-        if not isinstance(data["references"], list) or not all(isinstance(r, str) for r in data["references"]):
-            errors.append("fields.references: expected list of strings")
+        refs = data["references"]
+        if not isinstance(refs, list) or not all(isinstance(r, (str, dict)) for r in refs):
+            errors.append("fields.references: expected list of strings or {to,type,weight} dicts")
         else:
-            result = validate_references(data["references"], current_scope_slugs, global_slugs, slug)
+            result = validate_references(refs, current_scope_slugs, global_slugs, slug)
             if result.get("error"):
                 errors.append(result["error"])
     if "importance" in data:
@@ -621,3 +639,26 @@ def ensure_markers(target_path):
     new_content = content.rstrip("\n") + f"\n{HOT_LIST_MARKER_START}\n{HOT_LIST_MARKER_END}\n"
     atomic_write_text(target_path, new_content)
     return True
+
+def backfill_entry(entry):
+    """Idempotent metadata backfill for the mnemon bridge (A5/A6).
+
+    - importance: null -> 3 (skill discipline writes 1-5 going forward)
+    - source: "native" -> "agent" with origin="native"; null -> "agent" (no origin)
+
+    Returns (changed, new_entry). Never mutates the input. A field already in the
+    target state is left untouched, so re-running is a no-op."""
+    out = dict(entry)
+    changed = False
+    if out.get("importance") is None:
+        out["importance"] = 3
+        changed = True
+    src = out.get("source")
+    if src == "native":
+        out["source"] = "agent"
+        out["origin"] = "native"
+        changed = True
+    elif src is None:
+        out["source"] = "agent"
+        changed = True
+    return changed, out

@@ -278,3 +278,53 @@ class TestCompatInstaller(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.exists(os.path.join(self.codex_home, "hooks.json")))
 
+class TestDshInstaller(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = os.path.join(self.tmp.name, "home")
+        self.dsh_home = os.path.join(self.tmp.name, "dsh")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run_dsh(self, extra=None, dsh_home=None, which_mnemon=None):
+        import install as inst
+        # 用 mock 避免真实 dsh/mnemon
+        env = _env(home=self.home)
+        if dsh_home is not None:
+            env["DSH_HOME"] = dsh_home
+        argv = [sys.executable, COMPAT_INSTALL, "--dsh"] + (extra or [])
+        return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", env=env)
+
+    def test_profile_path_uses_dsh_home_env(self):
+        import install as inst
+        p = inst.dsh_profile_path("web", {"DSH_HOME": "/tmp/x"})
+        self.assertEqual(p, "/tmp/x/profiles/web")
+
+    def test_profile_path_defaults_home_dsh(self):
+        import install as inst
+        p = inst.dsh_profile_path("web", {"HOME": "/home/u"})
+        self.assertEqual(p, "/home/u/.dsh/profiles/web")
+
+    def test_profile_has_dsh_mnemon_true(self):
+        import install as inst
+        _write(os.path.join(self.dsh_home, "profiles", "web", "package.json"),
+               json.dumps({"dependencies": {"dsh-mnemon": "^0.4.6"}}))
+        self.assertTrue(inst.profile_has_dsh_mnemon(os.path.join(self.dsh_home, "profiles", "web")))
+
+    def test_profile_has_dsh_mnemon_true_in_bundles(self):
+        import install as inst
+        _write(os.path.join(self.dsh_home, "profiles", "web", "package.json"),
+               json.dumps({"dsh": {"profile": {"bundles": ["dsh-mnemon"]}}}))
+        self.assertTrue(inst.profile_has_dsh_mnemon(os.path.join(self.dsh_home, "profiles", "web")))
+
+    def test_profile_has_dsh_mnemon_false(self):
+        import install as inst
+        _write(os.path.join(self.dsh_home, "profiles", "web", "package.json"),
+               json.dumps({"dependencies": {"dshmarket": "^1.0.0"}}))
+        self.assertFalse(inst.profile_has_dsh_mnemon(os.path.join(self.dsh_home, "profiles", "web")))
+
+    def test_profile_has_dsh_mnemon_false_missing_pkg(self):
+        import install as inst
+        self.assertFalse(inst.profile_has_dsh_mnemon(os.path.join(self.dsh_home, "profiles", "web")))
+

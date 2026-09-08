@@ -1,0 +1,63 @@
+# mnemon-lifecycle-bridge
+
+Deterministic host plugin that syncs **memory-lifecycle** markdown memories (`~/.cc-switch/memory/`)
+into **dsh-mnemon** memory-spaces (mnemon-native SQLite) so mnemon's graph recall can surface them.
+
+- **One-way, SSOT-safe**: reads memory-lifecycle `.md` + `metadata.jsonl`, never writes back.
+- **No LLM, no assist**: drives the native `mnemon` CLI directly (`import`/`forget`/`store`).
+- **Deterministic atomicization**: insight `content` = the memory's `description` (already a condensed summary); optional `##`-section splitting.
+- **Reconcile by content-hash**: `slug -> insight id` map (from `import` results) persisted in a manifest; delete → `forget`; change → `forget` old id + re-import (`mnemon import` always adds a new insight, never replaces).
+
+## Install
+
+This bridge is part of the **memory-lifecycle** repository (`.dsh/bridge/`); it
+is distributed with that repo, not as a standalone package. Install into the
+**web profile** — that is where `dsh-mnemon` (recall/writeback) runs; the
+desktop profile has no mnemon stack, so a bridge installed there syncs into a
+store nothing reads.
+
+Prerequisites (the installer checks these, failing loudly rather than silently):
+- the `mnemon` CLI must be on PATH;
+- `dsh-mnemon` must already be installed in the target profile.
+
+```sh
+# after cloning the memory-lifecycle repo
+dsh plugin --profile web add link:<repo>/.dsh/bridge
+```
+
+Equivalently, from the repo root:
+
+```sh
+python scripts/install.py --dsh [--profile web]   # installs hook + bridge
+```
+
+Then restart the profile. The plugin registers `/mnemon-bridge sync` and `/mnemon-bridge status`.
+
+**Active-store pointer**: dsh-mnemon reads the active store from
+`~/.mnemon/active` (falls back to `default`). After the first sync, make the
+bridge store active so recall surfaces the imported insights:
+
+```sh
+mnemon store set memory-lifecycle
+```
+
+## Config (cordis.patch.yml)
+
+| key | default | notes |
+|---|---|---|
+| `memoryDir` | `~/.cc-switch/memory` | memory-lifecycle store root |
+| `storeId` | `memory-lifecycle` | dedicated mnemon store |
+| `contentMode` | `description` | `description` \| `sections` |
+| `dataDir` | `""` | mnemon dataDir override (`storageScope=custom` + path) |
+| `storageScope` | `global` | `global` \| `workspace` \| `custom` (same rules as dsh-mnemon) |
+| `cliPath` | `""` | auto-detect; set to absolute path if needed |
+
+`dataDir` must match dsh-mnemon's effective dataDir (default global = `~/.mnemon`), otherwise the bridge writes to a store mnemon's recall won't see.
+
+## Test (self-closed-loop, no DSH restart)
+
+```sh
+node scripts/sync-test.mjs
+```
+
+Runs add → idempotent → change → delete against a scratch store.

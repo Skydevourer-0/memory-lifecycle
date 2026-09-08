@@ -861,6 +861,7 @@ class TestFastPreFilter(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "")
 
+    @unittest.skipUnless(os.name == "nt", "case-insensitive path match is a Windows-only filesystem property")
     def test_uppercase_memory_path_processed(self):
         # 大小写不同的记忆路径:快速路径 case-insensitive + normcase 守卫都通过 -> hint
         self._make_md("alpha")
@@ -870,6 +871,7 @@ class TestFastPreFilter(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("alpha", r.stdout)
 
+    @unittest.skipUnless(os.name == "nt", "case-insensitive path match is a Windows-only filesystem property")
     def test_mixed_case_memory_path_processed(self):
         # 整个路径大小写混合仍被识别
         self._make_md("beta")
@@ -878,6 +880,15 @@ class TestFastPreFilter(unittest.TestCase):
         r = self._run(payload)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("beta", r.stdout)
+
+    def test_exact_memory_path_processed(self):
+        # 精确大小写的记忆路径(Linux 主路径):精确守卫通过 -> hint
+        self._make_md("gamma")
+        exact = os.path.join(self.home, ".cc-switch", "memory", "global", "gamma.md")
+        payload = {"hook_event_name": "PostToolUse", "tool_input": {"file_path": exact}}
+        r = self._run(payload)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("gamma", r.stdout)
 
     def test_manual_no_stdin_exits_0(self):
         # 手动调用(空 stdin)-> 快速路径放行,引擎 no-op exit 0

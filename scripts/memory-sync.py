@@ -1137,7 +1137,7 @@ def _usage_demo_script(emit):
     emit()
     emit("以下命令可在任何已安装 memory-lifecycle 的机器上复现:")
     emit()
-    emit('1. 定义命令缩写:`SM="python $HOME/.cc-switch/skills/custom/memory-lifecycle/scripts/memory-sync.py"`')
+    emit('1. 定义命令缩写:`SM="python $HOME/.cc-switch/skills/memory-lifecycle/scripts/memory-sync.py"`')
     emit("2. 查看全景统计:`$SM display --view stats`")
     emit("3. 生成知识图谱(贴 Feishu 自动渲染):`$SM display --view graph`")
     emit("4. 查看积累时间线:`$SM display --view timeline`")

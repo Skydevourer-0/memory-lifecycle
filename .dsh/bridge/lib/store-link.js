@@ -74,6 +74,9 @@ export function ensureStoreLink(config, root, home = homedir()) {
       for (const entry of readdirSync(link)) {
         renameSync(join(link, entry), join(target, entry));
       }
+      if (readdirSync(link).length > 0) {
+        throw new Error("mnemon-lifecycle-bridge: store dir changed during migration; retry next sync: " + link);
+      }
       rmSync(link, { recursive: true, force: true });
       symlinkSync(target, link, "dir");
       return true;

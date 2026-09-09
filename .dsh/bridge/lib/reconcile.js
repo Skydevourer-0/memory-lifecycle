@@ -2,7 +2,7 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { scan } from "./scan.js";
+import { scan, scanForWorkspace } from "./scan.js";
 import { compositeHash, memoryKey, toDraft } from "./draft.js";
 import { readManifest, writeManifest } from "./manifest.js";
 import { acquireLock } from "./lock.js";
@@ -38,7 +38,7 @@ function chunk(list, size) {
 /** Run one full reconcile. Returns a summary object. Throws only on infra failure. */
 export async function runSync(config, cli, workspaceRoot) {
   const manifestPath = config.manifestPath || join(cli.dataDir, ".mnemon-bridge-manifest.json");
-  const store = scan(config.memoryDir);
+  const store = config.storageScope === "workspace" ? scanForWorkspace(config.memoryDir, workspaceRoot) : scan(config.memoryDir);
   const manifest = readManifest(manifestPath);
   const diff = reconcileDiff(store, manifest, config);
 

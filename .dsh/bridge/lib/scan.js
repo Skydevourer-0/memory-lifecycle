@@ -1,7 +1,7 @@
 // scan.js — discover memory-lifecycle store: global + projects/* , md + metadata.jsonl.
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 // memoryDir config accepts "~" or "~/..." — expand before use (readdirSync on
 // a literal "~" dir fails open; existsSync then false and scan silently
@@ -57,5 +57,43 @@ export function scan(memoryDir) {
       scanScope(join(projectsDir, p.name), `project:${p.name}`, memories);
     }
   }
+  return memories;
+}
+/** Walk up from root to the git root (a .git FILE counts — worktrees/submodules).
+ * Then apply the shared slug algorithm (memory-lifecycle common.project_slug):
+ * realpath -> lower -> [^a-z0-9] to - -> fold -+ -> strip leading/trailing -. */
+export function projectSlugForRoot(root) {
+  let dir = resolve(root);
+  for (;;) {
+    const git = join(dir, ".git");
+    try {
+      if (statSync(git).isDirectory() || statSync(git).isFile()) break;
+    } catch {
+      /* no .git entry here */
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+  let real = dir;
+  try {
+    real = realpathSync(dir);
+  } catch {
+    /* keep the walked path */
+  }
+  return real.toLowerCase().replace(/[^a-z0-9]/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+/** Global memories plus the current workspace's project memories (mirror policy). */
+export function scanForWorkspace(memoryDir, workspaceRoot) {
+  const memories = [];
+  const root = expandHome(memoryDir);
+  const globalDir = join(root, "global");
+  if (existsSync(globalDir)) scanScope(globalDir, "global", memories);
+  if (workspaceRoot === undefined || String(workspaceRoot).trim() === "") return memories;
+  const slug = projectSlugForRoot(String(workspaceRoot));
+  if (slug === undefined) return memories;
+  const projectDir = join(root, "projects", slug);
+  if (existsSync(projectDir)) scanScope(projectDir, "project:" + slug, memories);
   return memories;
 }

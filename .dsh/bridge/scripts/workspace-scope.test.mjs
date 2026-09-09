@@ -1,10 +1,11 @@
 // scripts/workspace-scope.test.mjs — per-workspace dataDir resolution for the bridge.
 // Run from the bridge root: node scripts/workspace-scope.test.mjs
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MnemonCli, resolveDataDir } from "../lib/cli.js";
 import { createSync } from "../lib/index.js";
+import { projectSlugForRoot } from "../lib/scan.js";
 
 const scratch = mkdtempSync(join(tmpdir(), "mnemon-bridge-ws-"));
 const workspace = join(scratch, "ws");
@@ -50,6 +51,35 @@ try {
   expect("add to workspace store", await sync(workspace), { imported: 1, updated: 0, skipped: 0, forgotten: 0, changed: true });
   expect("manifest lives under workspace dataDir", existsSync(join(workspace, ".mnemon", ".mnemon-bridge-manifest.json")), true);
   expect("idempotent", await sync(workspace), { imported: 0, updated: 0, skipped: 0, forgotten: 0, changed: false });
+  // Workspace project fixtures: ws is a git repo; foreign-project memories must not leak in.
+  const NUL = String.fromCharCode(0);
+  mkdirSync(join(workspace, ".git"));
+  const slug = projectSlugForRoot(workspace);
+  const projA = join(memRoot, "projects", slug);
+  const projB = join(memRoot, "projects", "some-other-project");
+  mkdirSync(projA, { recursive: true });
+  mkdirSync(projB, { recursive: true });
+  writeFileSync(join(projA, "mem-a.md"), "# A\n\nA body.");
+  writeFileSync(join(projA, "metadata.jsonl"), JSON.stringify({ name: "mem-a", description: "workspace memory A", read_when: [], references: [] }) + "\n");
+  writeFileSync(join(projB, "mem-b.md"), "# B\n\nB body.");
+  writeFileSync(join(projB, "metadata.jsonl"), JSON.stringify({ name: "mem-b", description: "foreign memory B", read_when: [], references: [] }) + "\n");
+
+  expect("subdir cwd resolves to repo-root slug", projectSlugForRoot(join(workspace, "sub", "deep")), slug);
+  expect("no git root resolves to undefined", projectSlugForRoot(join(scratch, "plain")), undefined);
+
+  expect("project memories imported", await sync(workspace), { imported: 1, updated: 0, skipped: 0, forgotten: 0, changed: true });
+  const manifest = JSON.parse(readFileSync(join(workspace, ".mnemon", ".mnemon-bridge-manifest.json"), "utf8"));
+  const keys = Object.keys(manifest.items).sort();
+  expect("manifest keys are scoped and filtered", keys, [
+    "global" + NUL + "ws-slug",
+    "project:" + slug + NUL + "mem-a",
+  ].sort());
+
+  // A plain (non-git) cwd imports global memories only.
+  const plain = join(scratch, "plain");
+  mkdirSync(plain);
+  const plainCli = new MnemonCli(config, plain);
+  expect("non-git cwd imports global only", await createSync(config, plainCli, logger).sync(plain), { imported: 1, updated: 0, skipped: 0, forgotten: 0, changed: true });
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

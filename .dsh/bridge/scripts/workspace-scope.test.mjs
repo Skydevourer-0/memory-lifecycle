@@ -1,11 +1,13 @@
 // scripts/workspace-scope.test.mjs — per-workspace dataDir resolution for the bridge.
 // Run from the bridge root: node scripts/workspace-scope.test.mjs
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MnemonCli, resolveDataDir } from "../lib/cli.js";
 import { createSync } from "../lib/index.js";
 import { projectSlugForRoot } from "../lib/scan.js";
+import { ensureGitExclude, ensureStoreLink } from "../lib/store-link.js";
 
 const scratch = mkdtempSync(join(tmpdir(), "mnemon-bridge-ws-"));
 const workspace = join(scratch, "ws");
@@ -19,6 +21,7 @@ const config = {
   cliSource: "memory-lifecycle",
   contentMode: "description",
   storageScope: "workspace",
+  centralRoot: join(scratch, "mnemon-central"),
   dataDir: "",
   cliPath: "",
   importBatchSize: 20,
@@ -81,6 +84,33 @@ try {
   mkdirSync(plain);
   const plainCli = new MnemonCli(config, plain);
   expect("non-git cwd imports global only", await createSync(config, plainCli, logger).sync(plain), { imported: 1, updated: 0, skipped: 0, forgotten: 0, changed: true });
+  // Task 6b: central-store symlink wiring.
+  const centralRoot = config.centralRoot;
+  const fakeHome = join(scratch, "fakehome");
+  expect("home workspace is not wired", ensureStoreLink(config, fakeHome, fakeHome), false);
+  expect("no git root is not wired", ensureStoreLink(config, join(scratch, "plain"), fakeHome), false);
+  // workspace was already wired by the Task 2 sync (createSync wiring): idempotent path.
+  expect("already-wired workspace is idempotent", ensureStoreLink(config, workspace, fakeHome), false);
+  expect("wired symlink points at central target", realpathSync(join(workspace, ".mnemon")), join(centralRoot, "workspaces", slug));
+  expect("store readable through the link", existsSync(join(workspace, ".mnemon", ".mnemon-bridge-manifest.json")), true);
+  expect("exclude already present is idempotent", ensureGitExclude(workspace), false);
+  // Fresh fixture exercises the first-wiring migration (Case C).
+  const workspace2 = join(scratch, "ws2");
+  mkdirSync(workspace2, { recursive: true });
+  mkdirSync(join(workspace2, ".git"));
+  execSync("git init -q", { cwd: workspace2 });
+  mkdirSync(join(workspace2, ".mnemon", "runtime"), { recursive: true });
+  writeFileSync(join(workspace2, ".mnemon", "runtime", "marker.txt"), "seeded");
+  const slug2 = projectSlugForRoot(workspace2);
+  expect("first wiring migrates and links", ensureStoreLink(config, workspace2, fakeHome), true);
+  expect("migrated content moved to central", existsSync(join(centralRoot, "workspaces", slug2, "runtime", "marker.txt")), true);
+  expect("migrated content visible through link", existsSync(join(workspace2, ".mnemon", "runtime", "marker.txt")), true);
+  expect("marker content preserved", readFileSync(join(workspace2, ".mnemon", "runtime", "marker.txt"), "utf8").trim(), "seeded");
+  expect("git exclude added once", ensureGitExclude(workspace2), true);
+  expect("git exclude idempotent", ensureGitExclude(workspace2), false);
+  const excludeText = readFileSync(join(workspace2, ".git", "info", "exclude"), "utf8");
+  expect("exclude contains .mnemon line", excludeText.split("\n").some((line) => line.trim() === ".mnemon"), true);
+  expect("git status is clean for .mnemon", String(execSync("git status --porcelain", { cwd: workspace2 })).includes(".mnemon"), false);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

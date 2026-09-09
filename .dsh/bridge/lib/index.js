@@ -1,6 +1,9 @@
 // index.js — bridge assembly: probe + agent/session-start hook + /mnemon-bridge command.
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { MnemonCli } from "./cli.js";
 import { runSync } from "./reconcile.js";
+import { ensureGitExclude, ensureStoreLink } from "./store-link.js";
 
 export const name = "mnemon-lifecycle-bridge";
 export const inject = ["commands"];
@@ -13,6 +16,7 @@ const DEFAULTS = {
   cliSource: "memory-lifecycle",
   contentMode: "description",
   storageScope: "global",
+  centralRoot: "~/.cc-switch/mnemon",
   dataDir: "",
   cliPath: "",
   importBatchSize: 20,
@@ -26,6 +30,13 @@ function resolveConfig(raw = {}) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(config.storeId)) throw new Error("mnemon-lifecycle-bridge: invalid storeId");
   if (config.contentMode !== "description" && config.contentMode !== "sections") throw new Error("mnemon-lifecycle-bridge: contentMode must be description|sections");
   if (!["global", "workspace", "custom"].includes(config.storageScope)) throw new Error("mnemon-lifecycle-bridge: invalid storageScope");
+  if (typeof config.centralRoot !== "string" || config.centralRoot.trim() === "") {
+    config.centralRoot = DEFAULTS.centralRoot;
+  } else if (!config.centralRoot.startsWith("~") && !isAbsolute(config.centralRoot)) {
+    // A relative centralRoot must anchor to the home dir, never the bridge
+    // process cwd, so per-workspace stores cannot fragment across sessions.
+    config.centralRoot = join(homedir(), config.centralRoot);
+  }
   if (!Number.isInteger(config.importBatchSize) || config.importBatchSize < 1) throw new Error("mnemon-lifecycle-bridge: importBatchSize must be a positive integer");
   if (!Number.isInteger(config.timeoutMs) || config.timeoutMs < 100) throw new Error("mnemon-lifecycle-bridge: timeoutMs too small");
   return config;
@@ -56,6 +67,13 @@ export function createSync(config, cli, logger) {
       if (!workspaceCli.commandFound) {
         logger.warn("mnemon-lifecycle-bridge: sync skipped (CLI not found)");
         return { skipped: true, reason: "cli-not-found" };
+      }
+      try {
+        const relinked = ensureStoreLink(config, root);
+        if (relinked) logger.info("mnemon-lifecycle-bridge: workspace store wired to central root (" + workspaceCli.dataDir + ")");
+        if (ensureGitExclude(root)) logger.info("mnemon-lifecycle-bridge: added .mnemon to .git/info/exclude of the workspace repo");
+      } catch (error) {
+        logger.warn("mnemon-lifecycle-bridge: store-link setup failed (sync proceeds against the in-tree dir): " + String(error?.message || error));
       }
       return runSync(config, workspaceCli, root);
     }

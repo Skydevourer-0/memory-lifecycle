@@ -49,7 +49,7 @@ mnemon store set memory-lifecycle
 | `storeId` | `memory-lifecycle` | dedicated mnemon store |
 | `contentMode` | `description` | `description` \| `sections` |
 | `dataDir` | `""` | mnemon dataDir override (`storageScope=custom` + path) |
-| `storageScope` | `global` | `global` \| `workspace` \| `custom` (same rules as dsh-mnemon) |
+| `storageScope` | `global` | `global` \| `workspace` \| `custom` (same rules as dsh-mnemon; see Workspace scope below) |
 | `cliPath` | `""` | auto-detect; set to absolute path if needed |
 
 `dataDir` must match dsh-mnemon's effective dataDir (default global = `~/.mnemon`), otherwise the bridge writes to a store mnemon's recall won't see.
@@ -61,3 +61,11 @@ node scripts/sync-test.mjs
 ```
 
 Runs add → idempotent → change → delete against a scratch store.
+
+## Workspace scope (storageScope: workspace)
+
+- dataDir is resolved per session: <session-cwd>/.mnemon (same rule as dsh-mnemon).
+- Imports global memories plus the current workspace's project memories only; the project slug is derived by walking up to the git root and applying the shared slug algorithm.
+- Sets the active store in each workspace dataDir on first sync.
+- A session without a cwd skips the sync (logged, never crashes); the plugin-startup store probe is also skipped so no stray store appears at the host process cwd.
+- Set storageScope: workspace in this plugin's cordis.patch.yml and set dsh-mnemon's storageScope: workspace + runtimeUserScope: global in ~/.dsh/settings.yaml (settings namespace mnemon) so recall and the bridge share the same stores.

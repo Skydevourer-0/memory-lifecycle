@@ -213,6 +213,10 @@ export class MnemonCli {
     }
   }
 
+  async storeActivate() {
+    return this.runText("store", ["set", this.store]);
+  }
+
   async storeList() {
     // `mnemon store list` prints plain text (one store per line, "*" marks the
     // active one), not JSON — on both Linux and Windows. Parse it leniently.

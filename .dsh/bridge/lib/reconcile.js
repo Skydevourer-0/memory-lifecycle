@@ -49,6 +49,7 @@ export async function runSync(config, cli, workspaceRoot) {
   const release = acquireLock(cli.dataDir);
   try {
     await cli.storeCreate(cli.store);
+    if (config.storageScope === "workspace") await cli.storeActivate();
 
     const items = { ...manifest.items };
     let imported = 0;

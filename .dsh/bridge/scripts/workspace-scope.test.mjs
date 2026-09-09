@@ -49,6 +49,7 @@ try {
   const { sync } = createSync(config, cli, logger);
   expect("missing cwd is skipped", await sync(undefined), { skipped: true, reason: "no-workspace-cwd" });
   expect("add to workspace store", await sync(workspace), { imported: 1, updated: 0, skipped: 0, forgotten: 0, changed: true });
+  expect("active pointer set in workspace dataDir", readFileSync(join(workspace, ".mnemon", "active"), "utf8").trim(), config.storeId);
   expect("manifest lives under workspace dataDir", existsSync(join(workspace, ".mnemon", ".mnemon-bridge-manifest.json")), true);
   expect("idempotent", await sync(workspace), { imported: 0, updated: 0, skipped: 0, forgotten: 0, changed: false });
   // Workspace project fixtures: ws is a git repo; foreign-project memories must not leak in.

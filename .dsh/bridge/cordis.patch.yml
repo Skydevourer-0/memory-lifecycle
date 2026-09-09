@@ -12,7 +12,7 @@
         bridgeTag: 'bridge:memory-lifecycle'
         cliSource: 'memory-lifecycle'
         contentMode: 'description'
-        storageScope: 'global'
+        storageScope: 'workspace'
         dataDir: ''
         cliPath: ''
         importBatchSize: 20

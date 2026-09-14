@@ -12,7 +12,7 @@
   "description": "Deterministically sync memory-lifecycle markdown memories into dsh-mnemon memory-spaces via the native mnemon CLI (no LLM, no assist). Host-only; zero bare-specifier imports.",
   "license": "MIT",
   "peerDependencies": {
-    "dsh-mnemon": "^0.4.0"
+    "dsh-mnemon": "^0.4.0 || ^0.5.0"
   },
   "dsh": {
     "bundle": {

@@ -14,6 +14,23 @@ HOT_LIST_MARKER_END = "<!-- memory-index:end -->"
 # 统一字符预算:HOTLIST.md 与 checkpoint 注入均 <= 1200 字符
 HOTLIST_BUDGET = 1200
 
+# Curation convention: description is "<topic> | <detail>". The topic is the
+# scannable one-liner that goes into the hot list; the detail stays in INDEX.md.
+# The pipe is reserved for this split, so nothing else in a description uses it.
+DESC_SEPARATOR = " | "
+HOTLIST_DESC_LIMIT = 110
+
+
+def split_description(desc):
+    """Split '<topic> | <detail>'. Returns ('', whole) for legacy descriptions."""
+    text = " ".join((desc or "").split())
+    if DESC_SEPARATOR in text:
+        topic, detail = text.split(DESC_SEPARATOR, 1)
+        topic, detail = topic.strip(), detail.strip()
+        if topic and detail:
+            return topic, detail
+    return "", text
+
 
 def read_metadata(jsonl_path):
     """Read metadata.jsonl, return dict keyed by name. Empty file -> {}."""
@@ -356,11 +373,20 @@ def zcode_installed():
     return os.path.isdir(os.path.expanduser("~/.zcode"))
 
 
+def dsh_installed():
+    """True when a DSH home exists (~/.dsh). Gates the DSH hot-list target so a
+    non-DSH machine never grows a stray ~/.dsh/AGENTS.md; when DSH is present the
+    block rides along in its global instructions file."""
+    return os.path.isdir(os.path.expanduser("~/.dsh"))
+
+
 def get_hot_list_target(scope, cwd=None):
     """Return hot list target(s) for the given scope.
 
     global -> list [~/.claude/CLAUDE.md, <codex_home>/AGENTS.md]
              (+ ~/.zcode/AGENTS.md when a ZCode home exists — three-end injection)
+             (+ ~/.dsh/AGENTS.md when a DSH home exists — its instructions file
+                is what every DSH session loads)
     project -> str <mem_dir>/HOTLIST.md (SessionStart injection, no markers)"""
     if scope == "global":
         targets = [
@@ -369,6 +395,8 @@ def get_hot_list_target(scope, cwd=None):
         ]
         if zcode_installed():
             targets.append(os.path.expanduser("~/.zcode/AGENTS.md"))
+        if dsh_installed():
+            targets.append(os.path.expanduser("~/.dsh/AGENTS.md"))
         return targets
     cwd = cwd or os.getcwd()
     return os.path.join(get_memory_dir(scope, cwd), "HOTLIST.md")
@@ -572,11 +600,38 @@ def generate_index_md(metadata):
         rw_line = ", ".join(rw) if rw else "(none)"
         out_deg = len(entry.get("references", []))
         score = scores[name]
-        lines.append(f"- [{name}]({name}.md) — {desc}")
+        topic, detail = split_description(desc)
+        lines.append(f"- [{name}]({name}.md) — {topic or desc}")
+        if topic and detail:
+            lines.append(f"  detail: {detail}")
         lines.append(f"  read-when: {rw_line}")
         lines.append(f"  refs: in {in_degree[name]}, out {out_deg} · score: {score:.1f}")
         lines.append("")
     return "\n".join(lines)
+
+
+def description_gist(desc, limit=HOTLIST_DESC_LIMIT):
+    """Return the scannable topic of a description for the hot list.
+
+    New entries carry the curation separator (`topic | detail`), so the topic is
+    exact. Older entries predate it; for those the first colon/dot clause is the
+    topic when it fits, then the last clause boundary, then a word boundary."""
+    topic, detail = split_description(desc)
+    if topic:
+        return topic if len(topic) <= limit else topic[:limit].rstrip() + "…"
+    text = detail
+    if len(text) <= limit:
+        return text
+    head = text[: limit + 1]
+    for pattern in (r":\s", r"\.\s"):
+        match = re.search(pattern, head)
+        if match:
+            return text[: match.start()].strip()
+    head = text[:limit]
+    boundaries = list(re.finditer(r"[,;—]\s", head))
+    if boundaries:
+        return head[: boundaries[-1].start()].rstrip()
+    return head.rsplit(" ", 1)[0].rstrip() + "…"
 
 
 def hot_list_lines(metadata, budget=HOTLIST_BUDGET):
@@ -586,10 +641,10 @@ def hot_list_lines(metadata, budget=HOTLIST_BUDGET):
     lines = []
     used = 0
     for name, entry in sorted_entries:
-        desc = entry.get("description", "")
+        desc = description_gist(entry.get("description", ""))
         line = f"- [{name}]({name}.md) — {desc}"
         if used + len(line) > budget:
-            break
+            continue
         lines.append(line)
         used += len(line) + 1
     return lines

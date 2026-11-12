@@ -751,6 +751,13 @@ def cmd_set_metadata(mem_dir, slug):
         if dups:
             print(f"WARNING: duplicate read_when phrases (warn only): {', '.join(dups)}", file=sys.stderr)
 
+    if "description" in data and common.DESC_SEPARATOR not in data["description"]:
+        print(
+            "WARNING: description has no '<topic> | <detail>' separator (warn only); "
+            "the hot list then falls back to the first clause as its topic.",
+            file=sys.stderr,
+        )
+
     entry = metadata[slug]
     if "description" in data:
         entry["description"] = data["description"]

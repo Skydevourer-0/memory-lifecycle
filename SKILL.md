@@ -135,6 +135,14 @@ handoffs, stable conventions. DO NOT copy: secrets, raw transcripts, disposable
 progress, user-profile preferences, or large tool dumps. A simple chat or routine
 edit needs no memory at all.
 
+**Write `description` as `<topic> | <detail>`.** The topic is a scannable
+one-liner (one clause, ≤ ~90 characters, no trailing period) that is what the
+hot list shows; the detail carries the specifics and is what `INDEX.md` shows
+under `detail:`. The ` | ` separator is reserved for that split — do not use a
+pipe anywhere else in a description. `set-metadata` warns when the separator is
+missing; the hot list then falls back to the first colon/dot clause as the
+topic, which is why older entries still render, just less predictably.
+
 The memory root is `~/.cc-switch/memory` (default). When the mnemon bridge imports a
 memory it appends `memory-lifecycle 源文件: <scope-dir>/<slug>.md` to the
 stored content; that path is relative to this root, so the root can migrate without

@@ -1,4 +1,4 @@
-// index.js — bridge assembly: probe + agent/session-start hook + /mnemon-bridge command.
+// index.js — bridge assembly: probe + agent/created hook + /mnemon-bridge command.
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { MnemonCli } from "./cli.js";
@@ -103,9 +103,12 @@ export function apply(ctx, rawConfig) {
 
   const { sync } = createSync(config, cli, ctx.logger);
 
-  ctx.on("agent/session-start", ({ agent, source }) => {
+  ctx.on("agent/created", ({ agent, source }) => {
     if (!config.syncOnSessionStart) return;
     if (source !== undefined && source !== "startup" && source !== "resume") return;
+    // Subagent children are agents too; one sync per parent session start is
+    // enough, and per-child syncs would race on the same store.
+    if (agent?.session?.header?.origin === "subagent") return;
     const workspaceRoot = agent?.session?.header?.cwd;
     sync(workspaceRoot).catch((e) => ctx.logger.warn("mnemon-lifecycle-bridge: sync failed: " + String(e?.message || e)));
   });

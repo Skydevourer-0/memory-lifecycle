@@ -3,7 +3,8 @@ memory-lifecycle skill: a session-start hook and the mnemon sync bridge.
 
 ## hook bundle (memory-lifecycle-dsh)
 
-Uses the DSH native Cordis extension point agent/session-start to do what the
+Uses the DSH native Cordis extension point agent/created (the 0.1.6+ replacement
+for the retired agent/session-start) to do what the
 Claude Code / Codex SessionStart hook does: run memory-sync.py session-start on
 session start and inject the project HOTLIST as context.
 

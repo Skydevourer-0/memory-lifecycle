@@ -103,14 +103,19 @@ export function apply(ctx, rawConfig) {
 
   const { sync } = createSync(config, cli, ctx.logger);
 
+  // Deliberately not awaited: creation must not block on a background mirror of
+  // the memory store, and a failure here is logged rather than surfaced as a
+  // rejected creation listener.
   ctx.on("agent/created", ({ agent, source }) => {
     if (!config.syncOnSessionStart) return;
-    if (source !== undefined && source !== "startup" && source !== "resume") return;
+    if (source !== "startup" && source !== "resume") return;
     // Subagent children are agents too; one sync per parent session start is
     // enough, and per-child syncs would race on the same store.
     if (agent?.session?.header?.origin === "subagent") return;
     const workspaceRoot = agent?.session?.header?.cwd;
-    sync(workspaceRoot).catch((e) => ctx.logger.warn("mnemon-lifecycle-bridge: sync failed: " + String(e?.message || e)));
+    void sync(workspaceRoot).catch((e) =>
+      ctx.logger.warn("mnemon-lifecycle-bridge: sync failed: " + String(e?.message || e)),
+    );
   });
 
   ctx.commands.register({

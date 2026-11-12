@@ -77,6 +77,17 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
 
 INFRA_FILES = ("INDEX.md", "MEMORY.md", "README.md", "HOTLIST.md")
+
+# Commands that read-modify-write the store and must serialize across processes.
+WRITE_COMMANDS = (
+    "sync",
+    "sync-and-hint",
+    "set-metadata",
+    "delete",
+    "migrate",
+    "import-native",
+    "backfill",
+)
 INFRA_SLUGS = ("INDEX", "MEMORY", "README", "HOTLIST")
 
 HOOK_STDIN_TIMEOUT = 0.3
@@ -1458,6 +1469,16 @@ def main():
     if not args.command:
         parser.print_help()
         return 1
+
+    # Serialize every mutating command against other processes. The lock is
+    # held until this process exits, which is the whole lifetime of a CLI run
+    # or a hook invocation.
+    if args.command in WRITE_COMMANDS:
+        if not common.store_lock():
+            print(
+                "WARNING: store lock unavailable; continuing without serialization",
+                file=sys.stderr,
+            )
 
     if args.command == "migrate":
         return cmd_migrate()

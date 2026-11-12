@@ -3,7 +3,55 @@ import math
 import os
 import re
 import tempfile
+import time
 from datetime import datetime, timezone
+
+
+# ── Cross-process store lock ────────────────────────────────────────────
+# Every mutation is a read-modify-write over metadata.jsonl / INDEX.md / the
+# hot lists. Atomic replace keeps the files whole but cannot stop two processes
+# from overwriting each other's changes, so writers serialize on one lock file
+# under the memory root. The lock is taken at most once per process and held
+# until exit (flock is released when the descriptor closes).
+_LOCK = {"fh": None, "locked": False, "attempted": False}
+
+
+def store_lock(timeout=30.0):
+    """Acquire the shared store lock once for this process. Returns True when held."""
+    if _LOCK["attempted"]:
+        return _LOCK["locked"]
+    _LOCK["attempted"] = True
+    root = os.path.dirname(get_memory_dir("global"))
+    try:
+        os.makedirs(root, exist_ok=True)
+        path = os.path.join(root, ".store.lock")
+        fh = open(path, "a+b")
+    except OSError:
+        return False
+    locked = False
+    try:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        locked = True
+    except ImportError:
+        try:
+            import msvcrt
+            if os.path.getsize(path) == 0:
+                fh.write(b"\0")
+                fh.flush()
+            fh.seek(0)
+            for _attempt in range(max(1, int(timeout / 0.05))):
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    time.sleep(0.05)
+        except ImportError:
+            locked = False
+    _LOCK["fh"] = fh
+    _LOCK["locked"] = locked
+    return locked
 
 
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")

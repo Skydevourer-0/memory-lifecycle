@@ -118,7 +118,7 @@ export function apply(ctx) {
     const header = agent?.session?.header;
     if (header?.origin === "subagent") return;
     const cwd = header?.cwd ?? process.cwd();
-    run("python", [MEMORY_SYNC_PY, "session-start"], cwd)
+    return run("python", [MEMORY_SYNC_PY, "session-start"], cwd)
       .then((raw) => {
         const text = extractContext(raw);
         if (!text) return;

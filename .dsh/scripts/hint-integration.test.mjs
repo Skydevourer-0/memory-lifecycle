@@ -8,8 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // HOME must be redirected before the module resolves MEMORY_ROOT from homedir().
+// On Windows os.homedir() reads USERPROFILE first, so redirect both.
 const home = mkdtempSync(join(tmpdir(), "mem-hint-"));
 process.env.HOME = home;
+process.env.USERPROFILE = home;
 const memoryDir = join(home, ".cc-switch", "memory", "global");
 mkdirSync(memoryDir, { recursive: true });
 

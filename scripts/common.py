@@ -2,6 +2,7 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -81,17 +82,33 @@ def split_description(desc):
 
 
 def read_metadata(jsonl_path):
-    """Read metadata.jsonl, return dict keyed by name. Empty file -> {}."""
+    """Read metadata.jsonl, return dict keyed by name. Empty file -> {}.
+
+    One damaged line must not take down the whole scope: every caller is
+    fail-open in hook mode, so a raise here would stop metadata updates, hints
+    and INDEX rebuilds forever with no signal. Malformed lines are skipped with
+    a line-numbered warning on stderr. The skipped line is NOT repaired: a later
+    sync rewrites the file from the parsed entries, so whoever repairs it has
+    the warning as the only record."""
     if not os.path.exists(jsonl_path):
         return {}
     result = {}
     with open(jsonl_path, "r", encoding="utf-8") as f:
-        for line in f:
+        for lineno, line in enumerate(f, 1):
             line = line.strip()
             if not line:
                 continue
-            entry = json.loads(line)
-            result[entry["name"]] = entry
+            try:
+                entry = json.loads(line)
+                name = entry["name"]
+            except (ValueError, KeyError, TypeError):
+                print(
+                    f"WARNING: {jsonl_path}:{lineno}: malformed metadata line skipped "
+                    f"(the next sync rewrites the file without it)",
+                    file=sys.stderr,
+                )
+                continue
+            result[name] = entry
     return result
 
 
@@ -116,8 +133,18 @@ def remove_metadata(jsonl_path, name):
 def atomic_write_text(path, content):
     """Write text atomically (temp file + os.replace).
 
+    Skips the write when the file already holds exactly this content: a no-op
+    sync must not churn the modification time of the hot-list targets or of
+    INDEX.md. Returns True when bytes were written.
+
     os.replace is required on Windows: os.rename raises FileExistsError when
     the destination already exists."""
+    try:
+        with open(path, "r", encoding="utf-8") as existing:
+            if existing.read() == content:
+                return False
+    except (OSError, UnicodeDecodeError):
+        pass  # missing, unreadable or not UTF-8: fall through and write
     dirname = os.path.dirname(path)
     os.makedirs(dirname, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=dirname, prefix=".tmp-", suffix=".tmp")
@@ -128,6 +155,7 @@ def atomic_write_text(path, content):
         os.unlink(tmp_path)
         raise
     os.replace(tmp_path, path)
+    return True
 
 
 def write_all_metadata(jsonl_path, entries):
@@ -590,28 +618,45 @@ def extract_entities(text):
     return found
 
 
-def auto_link_entity_edges(metadata, name, entities, max_per_entity=5):
+def build_entity_index(metadata):
+    """Entity (lowercased) -> [slug] map for auto_link_entity_edges.
+
+    Build once per sync and hand it to every link call. Rebuilding it inside
+    each call made a sync quadratic: at 1000 memories in one scope the repeated
+    construction spent ~0.5 s per sync, i.e. per memory write."""
+    index = {}
+    for name, entry in metadata.items():
+        for ent in entry.get("entities", []):
+            index.setdefault(str(ent).lower(), []).append(name)
+    return index
+
+
+def auto_link_entity_edges(metadata, name, entities, max_per_entity=5, entity_index=None):
     """Create entity edges linking `name` to memories sharing any entity.
 
     Idempotent: drops existing type='entity' edges from `name` first, then
     re-adds from the current entity set. Returns the updated references list
-    (manual string refs are preserved; typed dicts are the auto entity edges)."""
+    (manual string refs are preserved; typed dicts are the auto entity edges).
+    Pass `entity_index` from build_entity_index() when linking several memories
+    in one pass; omit it for a single call and the index is built here."""
     refs = metadata[name].get("references", [])
     refs = [r for r in refs if not (isinstance(r, dict) and r.get("type") == "entity")]
     if entities:
-        entity_index = {}
-        for other, entry in metadata.items():
-            if other == name:
-                continue
-            for ent in entry.get("entities", []):
-                entity_index.setdefault(str(ent).lower(), []).append(other)
+        if entity_index is None:
+            entity_index = build_entity_index(metadata)
         seen = set()
         for ent in entities:
-            for other in entity_index.get(str(ent).lower(), [])[:max_per_entity]:
-                if other in seen:
+            added = 0
+            # Walk the bucket and stop at the cap instead of copying it: a dense
+            # entity (many memories sharing one term) made the copy quadratic.
+            for other in entity_index.get(str(ent).lower(), ()):
+                if other == name or other in seen:
                     continue
                 seen.add(other)
                 refs.append({"to": other, "type": "entity", "weight": 1.0, "entity": ent})
+                added += 1
+                if added >= max_per_entity:
+                    break
     metadata[name]["references"] = refs
     return refs
 

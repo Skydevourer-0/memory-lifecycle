@@ -1,6 +1,6 @@
 {
   "name": "memory-lifecycle-dsh",
-  "description": "DSH native hook: inject the project memory HOTLIST at session start via the agent/created extension point (reuses memory-sync.py session-start).",
+  "description": "DSH native hooks: inject the project memory HOTLIST at session start (agent/created) and reconcile metadata/INDEX plus attach the sync-and-hint reminder after write/edit/apply_patch (tools/post-execute), reusing memory-sync.py.",
   "version": "0.1.0",
   "type": "module",
   "main": "lib/index.js",

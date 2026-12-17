@@ -24,6 +24,9 @@ const DEFAULTS = {
   syncOnSessionStart: true,
 };
 
+/** Every {@link SessionStartSource} DSH announces to a fresh or resumed agent. */
+const SESSION_STARTS = new Set(["startup", "resume", "clear", "compact"]);
+
 function resolveConfig(raw = {}) {
   const config = { ...DEFAULTS, ...raw };
   if (typeof config.memoryDir !== "string" || config.memoryDir.trim() === "") throw new Error("mnemon-lifecycle-bridge: memoryDir must be a non-empty string");
@@ -108,7 +111,11 @@ export function apply(ctx, rawConfig) {
   // rejected creation listener.
   ctx.on("agent/created", ({ agent, source }) => {
     if (!config.syncOnSessionStart) return;
-    if (source !== "startup" && source !== "resume") return;
+    // DSH's SessionStartSource is "startup" | "resume" | "clear" | "compact" —
+    // the same matcher the Claude Code hook uses. Every one of them is a session
+    // start where the mirror should catch up; gating on the first two alone left
+    // a cleared or compacted session syncing nothing until the next real start.
+    if (!SESSION_STARTS.has(source)) return;
     // Subagent children are agents too; one sync per parent session start is
     // enough, and per-child syncs would race on the same store.
     if (agent?.session?.header?.origin === "subagent") return;
@@ -138,18 +145,18 @@ export function apply(ctx, rawConfig) {
           "- store: " + cli.store,
           "- memoryDir: " + config.memoryDir,
         ];
-        return lines.join("\n");
+        return { kind: "success", text: lines.join("\n") };
       }
       if (arg === "sync") {
         const workspaceRoot = invocation.agent?.session?.header?.cwd;
         try {
           const result = await sync(workspaceRoot);
-          return `mnemon-bridge sync done: ${JSON.stringify(result)}`;
+          return { kind: "success", text: `mnemon-bridge sync done: ${JSON.stringify(result)}` };
         } catch (e) {
-          return `mnemon-bridge sync failed: ${String(e?.message || e)}`;
+          return { kind: "error", text: `mnemon-bridge sync failed: ${String(e?.message || e)}` };
         }
       }
-      return `mnemon-bridge: unknown arg "${arg}" (use sync|status)`;
+      return { kind: "error", text: `mnemon-bridge: unknown arg "${arg}" (use sync|status)` };
     },
   });
 }

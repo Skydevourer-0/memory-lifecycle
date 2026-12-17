@@ -301,9 +301,11 @@ def _synthesize_read_when(slug, description):
     return phrases
 
 
-def _import_native_memory(scope_file, base_cwd):
+def _import_native_memory(scope_file, base_cwd, out=None):
     """One-way ingest of a native auto-memory file into the managed store.
 
+    `out` receives the reconcile diagnostics; the hook passes stderr so the
+    native-import path cannot pollute its stdout protocol channel.
     Scope comes from the session cwd (git root -> project store; no git root
     -> global store). The native file is left untouched. The managed copy is
     updated in place only while the memory is still native-owned: a memory
@@ -339,7 +341,7 @@ def _import_native_memory(scope_file, base_cwd):
         "imported_description": description,
     }
     common.write_metadata(jsonl_path, slug, entry)
-    cmd_sync(mem_dir)
+    cmd_sync(mem_dir, out=out)
     rel = os.path.relpath(mem_dir, os.path.expanduser("~"))
     return True, f"记忆 {slug}.md 已从原生 auto-memory 摄取 -> ~/{rel}"
 
@@ -401,12 +403,14 @@ def get_index_path(mem_dir):
     return os.path.join(mem_dir, "INDEX.md")
 
 
-def _refresh_hot_list(mem_dir, metadata):
+def _refresh_hot_list(mem_dir, metadata, out=None):
     """Rebuild hot list targets for the scope of mem_dir.
 
+    `out` receives diagnostics; the hook passes stderr (see cmd_sync).
     global -> inject/refresh marker blocks in CLAUDE.md + AGENTS.md
               (missing targets are lazily created with a marker skeleton).
     project -> standalone full write of HOTLIST.md (no markers, no header)."""
+    out = sys.stdout if out is None else out
     if common._is_global_mem_dir(mem_dir):
         for target in common.get_hot_list_target("global"):
             if not os.path.exists(target):
@@ -414,22 +418,27 @@ def _refresh_hot_list(mem_dir, metadata):
                     target,
                     common.HOT_LIST_MARKER_START + "\n" + common.HOT_LIST_MARKER_END + "\n",
                 )
-                print(f"Created hot list skeleton at {target}")
+                print(f"Created hot list skeleton at {target}", file=out)
             if common.inject_hot_list(target, metadata):
-                print(f"Hot list updated in {target}")
+                print(f"Hot list updated in {target}", file=out)
             elif common.ensure_markers(target):
-                print(f"Added memory-index markers to {target}.")
+                print(f"Added memory-index markers to {target}.", file=out)
                 common.inject_hot_list(target, metadata)
-                print(f"Hot list updated in {target}")
+                print(f"Hot list updated in {target}", file=out)
             else:
-                print(f"WARNING: No memory-index markers in {target}. Run install.py or add markers manually.")
+                print(f"WARNING: No memory-index markers in {target}. Run install.py or add markers manually.", file=out)
         return
     target = os.path.join(mem_dir, "HOTLIST.md")
     common.inject_hot_list(target, metadata, standalone=True)
-    print(f"HOTLIST.md written ({len(common.hot_list_lines(metadata))} entries) to {target}")
+    print(f"HOTLIST.md written ({len(common.hot_list_lines(metadata))} entries) to {target}", file=out)
 
 
-def cmd_sync(mem_dir, dry_run=False, scope_from_file=None):
+def cmd_sync(mem_dir, dry_run=False, scope_from_file=None, out=None):
+    """Reconcile one scope.
+
+    `out` receives diagnostics. The hook passes stderr so that stdout stays a
+    pure protocol channel; nothing may be printed to stdout from here."""
+    out = sys.stdout if out is None else out
     jsonl_path = get_jsonl_path(mem_dir)
     metadata = common.read_metadata(jsonl_path)
 
@@ -439,7 +448,7 @@ def cmd_sync(mem_dir, dry_run=False, scope_from_file=None):
         if fname.endswith(".md") and fname not in INFRA_FILES:
             slug = fname[:-3]
             if not common.validate_slug(slug):
-                print(f"WARNING: '{fname}' -- invalid slug format, skipped")
+                print(f"WARNING: '{fname}' -- invalid slug format, skipped", file=out)
                 continue
             if slug not in metadata:
                 metadata[slug] = common.default_entry(slug)
@@ -450,7 +459,7 @@ def cmd_sync(mem_dir, dry_run=False, scope_from_file=None):
     for name in orphans:
         del metadata[name]
     if orphans:
-        print(f"Removed {len(orphans)} orphan metadata entries (no .md file).")
+        print(f"Removed {len(orphans)} orphan metadata entries (no .md file).", file=out)
 
     slug_set = set(metadata.keys())
     broken = []
@@ -461,12 +470,14 @@ def cmd_sync(mem_dir, dry_run=False, scope_from_file=None):
             if clean not in slug_set and not raw.startswith("global:"):
                 broken.append(f"  {name}: references unknown slug '{raw}'")
     if broken:
-        print("Broken references (reported, not blocking sync):")
+        print("Broken references (reported, not blocking sync):", file=out)
         for b in broken:
-            print(b)
+            print(b, file=out)
 
     # Auto-link entity edges (mnemon entity graph): extract entities from each
     # .md body, then link memories sharing entities. Deterministic + idempotent.
+    # Two passes: fill the missing entity lists first, then link everything with
+    # ONE shared index — rebuilding it per memory made sync quadratic.
     changed = bool(new_stubs or orphans)
     for name, entry in metadata.items():
         if not entry.get("entities"):
@@ -475,23 +486,26 @@ def cmd_sync(mem_dir, dry_run=False, scope_from_file=None):
                 with open(md_path, "r", encoding="utf-8") as f:
                     entry["entities"] = common.extract_entities(f.read())
                 changed = True
-        common.auto_link_entity_edges(metadata, name, entry.get("entities", []))
+
+    entity_index = common.build_entity_index(metadata)
+    for name, entry in metadata.items():
+        common.auto_link_entity_edges(metadata, name, entry.get("entities", []), entity_index=entity_index)
 
     for name, entry in metadata.items():
         dups = common.duplicate_read_when(entry.get("read_when", []))
         if dups:
-            print(f"WARNING: '{name}' has duplicate read_when phrases: {', '.join(dups)} (not blocking)")
+            print(f"WARNING: '{name}' has duplicate read_when phrases: {', '.join(dups)} (not blocking)", file=out)
 
     if dry_run:
         if new_stubs:
             for slug in new_slugs:
-                print(f"[DRY-RUN] Would add stub: {slug}")
-            print(f"[DRY-RUN] Would add {new_stubs} stub(s)")
+                print(f"[DRY-RUN] Would add stub: {slug}", file=out)
+            print(f"[DRY-RUN] Would add {new_stubs} stub(s)", file=out)
         if orphans:
             for name in orphans:
-                print(f"[DRY-RUN] Would remove: {name}")
-            print(f"[DRY-RUN] Would remove {len(orphans)} orphan(s)")
-        print("[DRY-RUN] No changes written.")
+                print(f"[DRY-RUN] Would remove: {name}", file=out)
+            print(f"[DRY-RUN] Would remove {len(orphans)} orphan(s)", file=out)
+        print("[DRY-RUN] No changes written.", file=out)
         return 0
 
     if changed:
@@ -499,18 +513,17 @@ def cmd_sync(mem_dir, dry_run=False, scope_from_file=None):
 
     index_path = get_index_path(mem_dir)
     index_md = common.generate_index_md(metadata)
-    with open(index_path, "w", encoding="utf-8") as f:
-        f.write(index_md)
+    common.atomic_write_text(index_path, index_md)
 
     test_dir = os.environ.get("_MEMORY_SYNC_TEST_DIR")
     if test_dir:
-        print("[TEST MODE] Skipping hot list injection (would write to real targets).")
+        print("[TEST MODE] Skipping hot list injection (would write to real targets).", file=out)
     else:
-        _refresh_hot_list(mem_dir, metadata)
+        _refresh_hot_list(mem_dir, metadata, out=out)
 
-    print(f"INDEX.md written ({len(metadata)} memories)")
+    print(f"INDEX.md written ({len(metadata)} memories)", file=out)
     if new_stubs:
-        print(f"{new_stubs} new memories awaiting metadata. Run $SM hint <slug> for each.")
+        print(f"{new_stubs} new memories awaiting metadata. Run $SM hint <slug> for each.", file=out)
     return 0
 
 
@@ -542,7 +555,8 @@ def _parse_hook_files(payload):
     Edit matchers): tool_input.file_path (op='write').
     Codex apply_patch: tool_input.command lines '*** (Update|Add|Delete)
     File: <path>' (multiple files supported; relative paths resolved later
-    against payload cwd). tool_input/toolInput both accepted — ZCode's input
+    against payload cwd). DSH apply_patch carries the same patch text under
+    tool_input.input. tool_input/toolInput both accepted — ZCode's input
     contract is not documented, camelCase is cheap insurance."""
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
@@ -558,6 +572,12 @@ def _parse_hook_files(payload):
     command = tool_input.get("command")
     if isinstance(command, str):
         for m in APPLY_PATCH_FILE_RE.finditer(command):
+            files.append((m.group(2).strip(), m.group(1).lower()))
+    # DSH's apply_patch names the patch text `input` where Codex names it
+    # `command`; the text and its file headers are identical.
+    patch_input = tool_input.get("input")
+    if isinstance(patch_input, str):
+        for m in APPLY_PATCH_FILE_RE.finditer(patch_input):
             files.append((m.group(2).strip(), m.group(1).lower()))
     return files
 
@@ -577,7 +597,7 @@ def cmd_sync_and_hint(payload):
         path = fp if os.path.isabs(fp) else os.path.join(base, fp)
         if _is_native_memory_path(path):
             # Native auto-memory write -> one-way ingest into the managed store.
-            _ok, note = _import_native_memory(path, base)
+            _ok, note = _import_native_memory(path, base, out=sys.stderr)
             if note:
                 import_notes.append(note)
             continue
@@ -605,15 +625,10 @@ def cmd_sync_and_hint(payload):
     deletes = [h for h in unique if h[2] == "delete"]
     writes = [h for h in unique if h[2] != "delete"]
 
-    real_stdout = sys.stdout
-    sys.stdout = sys.stderr
-    try:
-        for mem_dir, slug, _op in deletes:
-            cmd_delete(mem_dir, slug)  # infra/unknown slugs already filtered; failures are no-ops
-        for mem_dir in {h[0] for h in writes}:
-            cmd_sync(mem_dir)
-    finally:
-        sys.stdout = real_stdout
+    for mem_dir, slug, _op in deletes:
+        cmd_delete(mem_dir, slug, out=sys.stderr)  # infra/unknown slugs already filtered; failures are no-ops
+    for mem_dir in {h[0] for h in writes}:
+        cmd_sync(mem_dir, out=sys.stderr)
 
     hints = []
     for note in import_notes:
@@ -789,7 +804,11 @@ def cmd_set_metadata(mem_dir, slug):
     return cmd_sync(mem_dir)
 
 
-def cmd_delete(mem_dir, slug, dry_run=False, scope_from_file=None):
+def cmd_delete(mem_dir, slug, dry_run=False, scope_from_file=None, out=None):
+    """Delete one memory and rebuild the derived views.
+
+    `out` receives diagnostics; the hook passes stderr (see cmd_sync)."""
+    out = sys.stdout if out is None else out
     jsonl_path = get_jsonl_path(mem_dir)
     metadata = common.read_metadata(jsonl_path)
 
@@ -804,9 +823,9 @@ def cmd_delete(mem_dir, slug, dry_run=False, scope_from_file=None):
             affected.append(name)
 
     if dry_run:
-        print(f"[DRY-RUN] Would delete: {slug}.md")
+        print(f"[DRY-RUN] Would delete: {slug}.md", file=out)
         if affected:
-            print(f"[DRY-RUN] Would clean dangling refs in: {', '.join(affected)}")
+            print(f"[DRY-RUN] Would clean dangling refs in: {', '.join(affected)}", file=out)
         return 0
 
     md_path = os.path.join(mem_dir, f"{slug}.md")
@@ -819,14 +838,13 @@ def cmd_delete(mem_dir, slug, dry_run=False, scope_from_file=None):
         common.write_metadata(jsonl_path, name, entry)
 
     common.remove_metadata(jsonl_path, slug)
-    print(f"Deleted '{slug}'.")
+    print(f"Deleted '{slug}'.", file=out)
     if affected:
-        print(f"Cleaned dangling references in: {', '.join(affected)}")
+        print(f"Cleaned dangling references in: {', '.join(affected)}", file=out)
 
     metadata = common.read_metadata(jsonl_path)
     index_path = get_index_path(mem_dir)
-    with open(index_path, "w", encoding="utf-8") as f:
-        f.write(common.generate_index_md(metadata))
+    common.atomic_write_text(index_path, common.generate_index_md(metadata))
 
     test_dir = os.environ.get("_MEMORY_SYNC_TEST_DIR")
     if not test_dir:

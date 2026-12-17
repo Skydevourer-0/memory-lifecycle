@@ -15,18 +15,25 @@ Define: `$SM = python $HOME/.cc-switch/skills/custom/memory-lifecycle/scripts/me
 - Claude Code: `python $HOME/.cc-switch/skills/custom/memory-lifecycle/.claude/install.py`
 - Codex: `python $HOME/.cc-switch/skills/custom/memory-lifecycle/.codex/install.py`
 - ZCode: `python $HOME/.cc-switch/skills/custom/memory-lifecycle/.zcode/install.py`
+- DSH: `python $HOME/.cc-switch/skills/custom/memory-lifecycle/scripts/install.py --dsh [--profile web]`
 - Auto-detect (any end installed): `python $HOME/.cc-switch/skills/custom/memory-lifecycle/scripts/install.py`
 
-All three ends share the same data and the same commands. Codex requires `/hooks`
+Every end shares the same data and the same commands. Codex requires `/hooks`
 approval after install, and again after any reinstall (command paths are re-hashed).
 ZCode has no trust gate — configuration-file hooks run once `hooks.enabled: true`
 (the installer sets it).
+
+DSH has no hook files either. `--dsh` installs two `link:` bundles into the
+profile: `memory-lifecycle-dsh` (session-start injection plus the post-write sync)
+and `mnemon-lifecycle-bridge` (memory files into a mnemon Memory Space). It needs
+`mnemon` on PATH and `dsh-mnemon` already in that profile. Restart the profile
+afterwards — a loaded host does not pick up a new bundle in place.
 
 ## Storage
 
 | Scope | Memory .md | Hot-list target |
 |-------|-----------|-----------------|
-| Global | `~/.cc-switch/memory/global/<slug>.md` | `~/.claude/CLAUDE.md` + `~/.codex/AGENTS.md` + `~/.zcode/AGENTS.md` (marker blocks; ZCode target only when `~/.zcode` exists) |
+| Global | `~/.cc-switch/memory/global/<slug>.md` | `~/.claude/CLAUDE.md` + `~/.codex/AGENTS.md` + `~/.zcode/AGENTS.md` + `~/.dsh/AGENTS.md` (marker blocks; the ZCode target only when `~/.zcode` exists, the DSH target only when `~/.dsh` exists) |
 | Project | `~/.cc-switch/memory/projects/<project-slug>/<slug>.md` | `<mem-dir>/HOTLIST.md` (SessionStart hook injects it) |
 
 `<slug>` (memory file): kebab-case only — `[a-z0-9]+(-[a-z0-9]+)*`. No underscores. Sync rejects invalid slugs.
@@ -44,8 +51,10 @@ always global. No `.git` found → global.
 
 1. **HOT** — Top-scored links auto-written into `<!-- memory-index:start/end -->` managed blocks.
    Global → `~/.claude/CLAUDE.md` (Claude auto-loads), `~/.codex/AGENTS.md`
-   (Codex auto-loads), and `~/.zcode/AGENTS.md` (ZCode auto-loads; created on
-   first sync if missing, skipped entirely when no `~/.zcode` home exists).
+   (Codex auto-loads), `~/.zcode/AGENTS.md` (ZCode auto-loads; created on
+   first sync if missing, skipped entirely when no `~/.zcode` home exists), and
+   `~/.dsh/AGENTS.md` (DSH auto-loads it as user instructions; skipped entirely
+   when no `~/.dsh` home exists).
    Project → `~/.cc-switch/memory/projects/<slug>/HOTLIST.md`, injected into the
    session by the SessionStart hook (`startup|resume|clear|compact`). No action needed.
 2. **WARM** — Before non-trivial tasks, grep INDEX.md for `read-when` phrases. One file per scope.
@@ -77,7 +86,10 @@ Hook execution is recorded in the ZCode log (outcome, duration, error preview).
 Pure Markdown. No YAML frontmatter. Use `##` / `###` headings.
 
 MUST use `Write` / `Edit` / `MultiEdit` (Claude) or `apply_patch` (Codex) so the
-PostToolUse hook fires.
+PostToolUse hook fires. On DSH both shapes are observed: `write` / `edit` through
+their `file_path`, and `apply_patch` through its patch text, including
+`*** Delete File:` and `*** Move to:` (the shipped Web presets leave `apply_patch`
+disabled; a composition that sets `applyPatch: true` exposes it).
 
 ### 2. Hook: sync-and-hint
 
@@ -86,6 +98,16 @@ PostToolUse hook runs `$SM sync-and-hint` once per tool call. It parses the payl
 matchers — or Codex `apply_patch` `*** (Update|Add|Delete) File:` lines), syncs the
 affected memory scope, then emits a **soft, non-blocking additionalContext hint**
 (exit 0, no emoji, no blocking review). Up to 3 hints per call.
+
+DSH has no PostToolUse hook. The `memory-lifecycle-dsh` plugin hooks
+`tools/post-execute`, runs the same `$SM sync-and-hint` the hook would, and
+transports the script's own hint into the tool call's `additionalContexts` — so
+the wording, the delete branch, the native auto-memory import and the multi-file
+de-dupe all stay in `memory-sync.py` and behave identically on every host. One
+spawn per call that touches a memory file (about 45 ms against a 30-memory
+store); a call that touches no memory file costs nothing. The hint arrives as a
+user message right after the tool result, the same position the Claude hook
+occupies.
 
 Claude-side PostToolUse entries (one per Write/Edit/MultiEdit) carry an
 `if: "<Tool>(*.md)"` filter so non-markdown writes never spawn the hook. The
@@ -135,6 +157,24 @@ handoffs, stable conventions. DO NOT copy: secrets, raw transcripts, disposable
 progress, user-profile preferences, or large tool dumps. A simple chat or routine
 edit needs no memory at all.
 
+**No provenance, no project narrative.** A memory states something that still
+holds after the repository moves on. If a sentence carries a commit hash, a date,
+a branch name, "shipped as", "merged in", "delivered on", or a per-run count, it
+belongs in the workflow archive or the evidence ledger, not here.
+
+The test: delete every proper noun and the sentence must still tell a future
+reader what to do. Keep an identifier only when it is the stable entry point
+needed to find or verify the mechanism (a public function, an environment
+variable, a log field); prefer the mechanism over the identifier.
+
+Where content goes:
+
+| content | home |
+|---|---|
+| a rule, its rationale, how to verify it | memory (this skill) |
+| what happened on a given day, in which commit | workflow archive |
+| a quantified outcome for a report | evidence ledger |
+
 **Write `description` as `<topic> | <detail>`.** The topic is a scannable
 one-liner (one clause, ≤ ~90 characters, no trailing period) that is what the
 hot list shows; the detail carries the specifics and is what `INDEX.md` shows
@@ -181,12 +221,17 @@ Once per end:
 python $HOME/.cc-switch/skills/custom/memory-lifecycle/.claude/install.py   # Claude Code
 python $HOME/.cc-switch/skills/custom/memory-lifecycle/.codex/install.py    # Codex (+ /hooks trust)
 python $HOME/.cc-switch/skills/custom/memory-lifecycle/.zcode/install.py    # ZCode
+python $HOME/.cc-switch/skills/custom/memory-lifecycle/scripts/install.py --dsh   # DSH (hook + bridge)
 ```
 
 Registers in `~/.claude/settings.json` / `<codex-home>/hooks.json` /
 `~/.zcode/cli/config.json` (`hooks.enabled: true` + `hooks.events.*`):
 - PostToolUse (`Write|Edit|MultiEdit` / `apply_patch`, no path filter) → `$SM sync-and-hint`
 - SessionStart (`startup|resume|clear|compact`) → `$SM session-start`
+
+DSH registers nothing in a settings file: the profile's bundle list gains the two
+`link:` entries instead, and the plugin supplies both the `agent/created`
+injection and the post-write sync.
 
 The ZCode installer writes `type: "process"` entries (args vector, no shell) —
 ZCode's `type: "command"` accepts no `args` field and drops mixed-field hooks.

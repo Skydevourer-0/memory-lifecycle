@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import common
@@ -411,6 +413,48 @@ class TestSyncAndHint(unittest.TestCase):
         r = self._run(payload)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("gamma", r.stdout)
+
+    def test_dsh_apply_patch_uses_input_field(self):
+        # DSH's apply_patch takes {input}, not Codex's {command}. Both carry the
+        # same patch text and must reach the same branch.
+        self._make_md("delta")
+        payload = {
+            "hook_event_name": "PostToolUse",
+            "tool_name": "apply_patch",
+            "cwd": self.home,
+            "tool_input": {
+                "input": (
+                    "*** Begin Patch\n"
+                    "*** Update File: .cc-switch/memory/global/delta.md\n"
+                    "*** End Patch"
+                )
+            },
+        }
+        r = self._run(payload)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("delta", ctx)
+
+    def test_apply_patch_move_reconciles_source_and_destination(self):
+        """`*** Move to:` renames a memory; the old slug must leave the store."""
+        self._make_md("mover")
+        self._run({"cwd": self.home, "tool_input": {"file_path": os.path.join(self.mem_dir, "mover.md")}})
+        # apply_patch already renamed the file on disk; the hook only sees the patch.
+        os.rename(os.path.join(self.mem_dir, "mover.md"), os.path.join(self.mem_dir, "moved.md"))
+        payload = {
+            "cwd": self.home,
+            "tool_input": {"command": (
+                "*** Begin Patch\n"
+                f"*** Update File: {os.path.join(self.mem_dir, 'mover.md')}\n"
+                f"*** Move to: {os.path.join(self.mem_dir, 'moved.md')}\n"
+                "*** End Patch"
+            )},
+        }
+        r = self._run(payload)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        metadata = common.read_metadata(os.path.join(self.mem_dir, "metadata.jsonl"))
+        self.assertNotIn("mover", metadata)
+        self.assertIn("moved", metadata)
 
     def test_guard_non_memory_file(self):
         payload = {
@@ -908,3 +952,60 @@ class TestFastPreFilter(unittest.TestCase):
         r = self._run(payload, command="session-start")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Alpha desc", r.stdout)
+
+
+class TestSyncEntityIndexBudget(unittest.TestCase):
+    """One entity index per sync, not one per memory: the per-memory rebuild was
+    quadratic and cost ~0.5 s at 1000 memories in one scope."""
+
+    def test_sync_builds_the_entity_index_once(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        mem_dir = os.path.join(tmp.name, "global")
+        os.makedirs(mem_dir)
+        for i in range(5):
+            with open(os.path.join(mem_dir, f"m-{i}.md"), "w", encoding="utf-8") as f:
+                f.write(f"# M{i}\n\nreact sqlite body {i}\n")
+
+        os.environ["_MEMORY_SYNC_TEST_DIR"] = mem_dir
+        self.addCleanup(os.environ.pop, "_MEMORY_SYNC_TEST_DIR", None)
+
+        spec = importlib.util.spec_from_file_location("memory_sync_under_test", MEMORY_SYNC)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        with mock.patch.object(module.common, "build_entity_index", wraps=module.common.build_entity_index) as spy:
+            module.cmd_sync(mem_dir)
+        self.assertEqual(spy.call_count, 1)
+
+class TestHookStdoutPurity(unittest.TestCase):
+    """The hook's stdout is a protocol channel: it must parse as ONE JSON object.
+
+    The native auto-memory branch runs before the diagnostics redirection and
+    used to leak "INDEX.md written (...)" onto stdout, which every host parses.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = os.path.join(self.tmp.name, "home")
+        native_dir = os.path.join(self.home, ".claude", "projects", "proj", "memory")
+        os.makedirs(native_dir)
+        self.native = os.path.join(native_dir, "native-thing.md")
+        _write(self.native, "# Native thing\n\nbody about react\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run(self, payload, cwd=None):
+        return subprocess.run(
+            [sys.executable, MEMORY_SYNC, "sync-and-hint"],
+            capture_output=True, text=True, encoding="utf-8",
+            env=_home_env(self.home), input=json.dumps(payload), cwd=cwd or self.home,
+        )
+
+    def test_native_import_keeps_stdout_parseable(self):
+        r = self._run({"tool_input": {"file_path": self.native}})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        parsed = json.loads(r.stdout)  # raises when a diagnostic line leaked
+        ctx = parsed["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("摄取", ctx)

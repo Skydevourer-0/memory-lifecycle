@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
+import contextlib
+import io
 import json
 import os
+import pathlib
 import tempfile
 import unittest
 from unittest import mock
@@ -78,6 +81,62 @@ class TestJsonlIO(unittest.TestCase):
         result = common.read_metadata(self.jsonl_path)
         self.assertNotIn("a", result)
         self.assertIn("b", result)
+
+
+class TestAtomicWriteIdempotency(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "target.md")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_identical_content_is_not_rewritten(self):
+        """A no-op sync must not churn mtimes on hot-list targets."""
+        common.atomic_write_text(self.path, "same body\n")
+        before_mtime = os.stat(self.path).st_mtime_ns
+        before_inode = os.stat(self.path).st_ino
+        common.atomic_write_text(self.path, "same body\n")
+        after = os.stat(self.path)
+        self.assertEqual(after.st_mtime_ns, before_mtime)
+        self.assertEqual(after.st_ino, before_inode)
+        self.assertEqual(pathlib.Path(self.path).read_text(encoding="utf-8"), "same body\n")
+
+    def test_changed_content_is_rewritten(self):
+        common.atomic_write_text(self.path, "old\n")
+        before = os.stat(self.path).st_ino
+        common.atomic_write_text(self.path, "new\n")
+        self.assertNotEqual(os.stat(self.path).st_ino, before)
+        self.assertEqual(pathlib.Path(self.path).read_text(encoding="utf-8"), "new\n")
+
+
+class TestCorruptMetadataTolerance(unittest.TestCase):
+    """One damaged line must not take down every read of the scope."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "metadata.jsonl")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_malformed_line_is_skipped_with_a_warning(self):
+        good = json.dumps({"name": "keep", "description": "d", "read_when": [], "references": []})
+        _write(self.path, good + "\n" + '{"name": "bad", "desc": "trunc' + "\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            result = common.read_metadata(self.path)
+        self.assertEqual(list(result.keys()), ["keep"])
+        warning = buf.getvalue()
+        self.assertIn("metadata.jsonl:2", warning)
+        self.assertIn("WARNING", warning)
+
+    def test_entry_without_a_name_is_skipped(self):
+        _write(self.path, '{"description": "no name here"}' + "\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            result = common.read_metadata(self.path)
+        self.assertEqual(result, {})
 
 
 class TestSlugValidation(unittest.TestCase):
@@ -461,6 +520,36 @@ class TestScoring(unittest.TestCase):
         self.assertEqual(targets, targets2)  # idempotent
 
 
+    def test_auto_link_uses_a_shared_entity_index(self):
+        """One index for all links: the per-memory rebuild was quadratic."""
+        metadata = {
+            f"m{i}": {"name": f"m{i}", "description": "d", "read_when": [], "references": [], "entities": ["react"]}
+            for i in range(4)
+        }
+        index = common.build_entity_index(metadata)
+        common.auto_link_entity_edges(metadata, "m0", ["react"], entity_index=index)
+        targets = [r["to"] for r in metadata["m0"]["references"] if isinstance(r, dict)]
+        self.assertEqual(sorted(targets), ["m1", "m2", "m3"])
+
+    def test_shared_index_matches_per_call_building(self):
+        def build():
+            return {
+                "a": {"name": "a", "description": "d", "read_when": [], "references": [], "entities": ["react", "sqlite"]},
+                "b": {"name": "b", "description": "d", "read_when": [], "references": [], "entities": ["react"]},
+                "c": {"name": "c", "description": "d", "read_when": [], "references": [], "entities": ["docker"]},
+                "d": {"name": "d", "description": "d", "read_when": [], "references": [], "entities": ["sqlite"]},
+            }
+        shared = build()
+        index = common.build_entity_index(shared)
+        for name in list(shared):
+            common.auto_link_entity_edges(shared, name, shared[name]["entities"], entity_index=index)
+        per_call = build()
+        for name in list(per_call):
+            common.auto_link_entity_edges(per_call, name, per_call[name]["entities"])
+        for name in per_call:
+            self.assertEqual(per_call[name]["references"], shared[name]["references"])
+
+
 class TestHeadingExtraction(unittest.TestCase):
     def test_extract_headings(self):
         body = "## Design decisions\nSome text.\n### Metadata schema\nMore text.\n# Top level ignored\n"
@@ -587,28 +676,39 @@ class TestEnsureMarkers(unittest.TestCase):
 
 
 class TestGetHotListTarget(unittest.TestCase):
+    def _targets(self, zcode, dsh):
+        """Global targets with both optional-end gates pinned, so the real
+        ~/.zcode and ~/.dsh of the machine running the suite never leak in."""
+        with mock.patch.object(common, "zcode_installed", return_value=zcode), \
+             mock.patch.object(common, "dsh_installed", return_value=dsh):
+            return common.get_hot_list_target("global")
+
     def test_global_targets(self):
-        targets = common.get_hot_list_target("global")
-        # Claude + Codex always; ZCode appended only when ~/.zcode exists.
-        expected = 3 if os.path.isdir(os.path.expanduser("~/.zcode")) else 2
-        self.assertEqual(len(targets), expected)
+        # Claude + Codex always; ZCode and DSH each append only when their home exists.
+        targets = self._targets(zcode=False, dsh=False)
+        self.assertEqual(len(targets), 2)
         self.assertTrue(targets[0].endswith("CLAUDE.md"))
         self.assertTrue(targets[1].endswith("AGENTS.md"))
-        if expected == 3:
-            # expanduser may yield mixed separators on Windows; compare loosely.
-            self.assertTrue(targets[2].endswith("AGENTS.md"))
-            self.assertIn(".zcode", targets[2])
 
     def test_global_targets_zcode_gated(self):
         """The ZCode target tracks the zcode_installed() gate exactly."""
-        with mock.patch.object(common, "zcode_installed", return_value=False):
-            targets = common.get_hot_list_target("global")
-            self.assertEqual(len(targets), 2)
-        with mock.patch.object(common, "zcode_installed", return_value=True):
-            targets = common.get_hot_list_target("global")
-            self.assertEqual(len(targets), 3)
-            self.assertTrue(targets[2].endswith("AGENTS.md"))
-            self.assertIn(".zcode", targets[2])
+        targets = self._targets(zcode=True, dsh=False)
+        self.assertEqual(len(targets), 3)
+        self.assertTrue(targets[2].endswith("AGENTS.md"))
+        self.assertIn(".zcode", targets[2])
+        # expanduser may yield mixed separators on Windows; compare loosely.
+
+    def test_global_targets_dsh_gated(self):
+        """The DSH target tracks the dsh_installed() gate exactly."""
+        targets = self._targets(zcode=False, dsh=True)
+        self.assertEqual(len(targets), 3)
+        self.assertTrue(targets[2].endswith("AGENTS.md"))
+        self.assertIn(".dsh", targets[2])
+        # Both optional ends present: ZCode first, then DSH.
+        both = self._targets(zcode=True, dsh=True)
+        self.assertEqual(len(both), 4)
+        self.assertIn(".zcode", both[2])
+        self.assertIn(".dsh", both[3])
 
     def test_project_hotlist(self):
         tmp = tempfile.TemporaryDirectory()

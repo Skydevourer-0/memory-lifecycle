@@ -1,4 +1,4 @@
-// index.js — bridge assembly: probe + agent/session-start hook + /mnemon-bridge command.
+// index.js — bridge assembly: probe + agent/created hook + /mnemon-bridge command.
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { MnemonCli } from "./cli.js";
@@ -23,6 +23,9 @@ const DEFAULTS = {
   timeoutMs: 10000,
   syncOnSessionStart: true,
 };
+
+/** Every {@link SessionStartSource} DSH announces to a fresh or resumed agent. */
+const SESSION_STARTS = new Set(["startup", "resume", "clear", "compact"]);
 
 function resolveConfig(raw = {}) {
   const config = { ...DEFAULTS, ...raw };
@@ -103,11 +106,23 @@ export function apply(ctx, rawConfig) {
 
   const { sync } = createSync(config, cli, ctx.logger);
 
-  ctx.on("agent/session-start", ({ agent, source }) => {
+  // Deliberately not awaited: creation must not block on a background mirror of
+  // the memory store, and a failure here is logged rather than surfaced as a
+  // rejected creation listener.
+  ctx.on("agent/created", ({ agent, source }) => {
     if (!config.syncOnSessionStart) return;
-    if (source !== undefined && source !== "startup" && source !== "resume") return;
+    // DSH's SessionStartSource is "startup" | "resume" | "clear" | "compact" —
+    // the same matcher the Claude Code hook uses. Every one of them is a session
+    // start where the mirror should catch up; gating on the first two alone left
+    // a cleared or compacted session syncing nothing until the next real start.
+    if (!SESSION_STARTS.has(source)) return;
+    // Subagent children are agents too; one sync per parent session start is
+    // enough, and per-child syncs would race on the same store.
+    if (agent?.session?.header?.origin === "subagent") return;
     const workspaceRoot = agent?.session?.header?.cwd;
-    sync(workspaceRoot).catch((e) => ctx.logger.warn("mnemon-lifecycle-bridge: sync failed: " + String(e?.message || e)));
+    void sync(workspaceRoot).catch((e) =>
+      ctx.logger.warn("mnemon-lifecycle-bridge: sync failed: " + String(e?.message || e)),
+    );
   });
 
   ctx.commands.register({
@@ -130,18 +145,18 @@ export function apply(ctx, rawConfig) {
           "- store: " + cli.store,
           "- memoryDir: " + config.memoryDir,
         ];
-        return lines.join("\n");
+        return { kind: "success", text: lines.join("\n") };
       }
       if (arg === "sync") {
         const workspaceRoot = invocation.agent?.session?.header?.cwd;
         try {
           const result = await sync(workspaceRoot);
-          return `mnemon-bridge sync done: ${JSON.stringify(result)}`;
+          return { kind: "success", text: `mnemon-bridge sync done: ${JSON.stringify(result)}` };
         } catch (e) {
-          return `mnemon-bridge sync failed: ${String(e?.message || e)}`;
+          return { kind: "error", text: `mnemon-bridge sync failed: ${String(e?.message || e)}` };
         }
       }
-      return `mnemon-bridge: unknown arg "${arg}" (use sync|status)`;
+      return { kind: "error", text: `mnemon-bridge: unknown arg "${arg}" (use sync|status)` };
     },
   });
 }

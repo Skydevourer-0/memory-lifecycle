@@ -2,8 +2,57 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
+import time
 from datetime import datetime, timezone
+
+
+# ── Cross-process store lock ────────────────────────────────────────────
+# Every mutation is a read-modify-write over metadata.jsonl / INDEX.md / the
+# hot lists. Atomic replace keeps the files whole but cannot stop two processes
+# from overwriting each other's changes, so writers serialize on one lock file
+# under the memory root. The lock is taken at most once per process and held
+# until exit (flock is released when the descriptor closes).
+_LOCK = {"fh": None, "locked": False, "attempted": False}
+
+
+def store_lock(timeout=30.0):
+    """Acquire the shared store lock once for this process. Returns True when held."""
+    if _LOCK["attempted"]:
+        return _LOCK["locked"]
+    _LOCK["attempted"] = True
+    root = os.path.dirname(get_memory_dir("global"))
+    try:
+        os.makedirs(root, exist_ok=True)
+        path = os.path.join(root, ".store.lock")
+        fh = open(path, "a+b")
+    except OSError:
+        return False
+    locked = False
+    try:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        locked = True
+    except ImportError:
+        try:
+            import msvcrt
+            if os.path.getsize(path) == 0:
+                fh.write(b"\0")
+                fh.flush()
+            fh.seek(0)
+            for _attempt in range(max(1, int(timeout / 0.05))):
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    time.sleep(0.05)
+        except ImportError:
+            locked = False
+    _LOCK["fh"] = fh
+    _LOCK["locked"] = locked
+    return locked
 
 
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -14,19 +63,52 @@ HOT_LIST_MARKER_END = "<!-- memory-index:end -->"
 # 统一字符预算:HOTLIST.md 与 checkpoint 注入均 <= 1200 字符
 HOTLIST_BUDGET = 1200
 
+# Curation convention: description is "<topic> | <detail>". The topic is the
+# scannable one-liner that goes into the hot list; the detail stays in INDEX.md.
+# The pipe is reserved for this split, so nothing else in a description uses it.
+DESC_SEPARATOR = " | "
+HOTLIST_DESC_LIMIT = 110
+
+
+def split_description(desc):
+    """Split '<topic> | <detail>'. Returns ('', whole) for legacy descriptions."""
+    text = " ".join((desc or "").split())
+    if DESC_SEPARATOR in text:
+        topic, detail = text.split(DESC_SEPARATOR, 1)
+        topic, detail = topic.strip(), detail.strip()
+        if topic and detail:
+            return topic, detail
+    return "", text
+
 
 def read_metadata(jsonl_path):
-    """Read metadata.jsonl, return dict keyed by name. Empty file -> {}."""
+    """Read metadata.jsonl, return dict keyed by name. Empty file -> {}.
+
+    One damaged line must not take down the whole scope: every caller is
+    fail-open in hook mode, so a raise here would stop metadata updates, hints
+    and INDEX rebuilds forever with no signal. Malformed lines are skipped with
+    a line-numbered warning on stderr. The skipped line is NOT repaired: a later
+    sync rewrites the file from the parsed entries, so whoever repairs it has
+    the warning as the only record."""
     if not os.path.exists(jsonl_path):
         return {}
     result = {}
     with open(jsonl_path, "r", encoding="utf-8") as f:
-        for line in f:
+        for lineno, line in enumerate(f, 1):
             line = line.strip()
             if not line:
                 continue
-            entry = json.loads(line)
-            result[entry["name"]] = entry
+            try:
+                entry = json.loads(line)
+                name = entry["name"]
+            except (ValueError, KeyError, TypeError):
+                print(
+                    f"WARNING: {jsonl_path}:{lineno}: malformed metadata line skipped "
+                    f"(the next sync rewrites the file without it)",
+                    file=sys.stderr,
+                )
+                continue
+            result[name] = entry
     return result
 
 
@@ -51,8 +133,18 @@ def remove_metadata(jsonl_path, name):
 def atomic_write_text(path, content):
     """Write text atomically (temp file + os.replace).
 
+    Skips the write when the file already holds exactly this content: a no-op
+    sync must not churn the modification time of the hot-list targets or of
+    INDEX.md. Returns True when bytes were written.
+
     os.replace is required on Windows: os.rename raises FileExistsError when
     the destination already exists."""
+    try:
+        with open(path, "r", encoding="utf-8") as existing:
+            if existing.read() == content:
+                return False
+    except (OSError, UnicodeDecodeError):
+        pass  # missing, unreadable or not UTF-8: fall through and write
     dirname = os.path.dirname(path)
     os.makedirs(dirname, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=dirname, prefix=".tmp-", suffix=".tmp")
@@ -63,6 +155,7 @@ def atomic_write_text(path, content):
         os.unlink(tmp_path)
         raise
     os.replace(tmp_path, path)
+    return True
 
 
 def write_all_metadata(jsonl_path, entries):
@@ -356,11 +449,20 @@ def zcode_installed():
     return os.path.isdir(os.path.expanduser("~/.zcode"))
 
 
+def dsh_installed():
+    """True when a DSH home exists (~/.dsh). Gates the DSH hot-list target so a
+    non-DSH machine never grows a stray ~/.dsh/AGENTS.md; when DSH is present the
+    block rides along in its global instructions file."""
+    return os.path.isdir(os.path.expanduser("~/.dsh"))
+
+
 def get_hot_list_target(scope, cwd=None):
     """Return hot list target(s) for the given scope.
 
     global -> list [~/.claude/CLAUDE.md, <codex_home>/AGENTS.md]
              (+ ~/.zcode/AGENTS.md when a ZCode home exists — three-end injection)
+             (+ ~/.dsh/AGENTS.md when a DSH home exists — its instructions file
+                is what every DSH session loads)
     project -> str <mem_dir>/HOTLIST.md (SessionStart injection, no markers)"""
     if scope == "global":
         targets = [
@@ -369,6 +471,8 @@ def get_hot_list_target(scope, cwd=None):
         ]
         if zcode_installed():
             targets.append(os.path.expanduser("~/.zcode/AGENTS.md"))
+        if dsh_installed():
+            targets.append(os.path.expanduser("~/.dsh/AGENTS.md"))
         return targets
     cwd = cwd or os.getcwd()
     return os.path.join(get_memory_dir(scope, cwd), "HOTLIST.md")
@@ -514,28 +618,45 @@ def extract_entities(text):
     return found
 
 
-def auto_link_entity_edges(metadata, name, entities, max_per_entity=5):
+def build_entity_index(metadata):
+    """Entity (lowercased) -> [slug] map for auto_link_entity_edges.
+
+    Build once per sync and hand it to every link call. Rebuilding it inside
+    each call made a sync quadratic: at 1000 memories in one scope the repeated
+    construction spent ~0.5 s per sync, i.e. per memory write."""
+    index = {}
+    for name, entry in metadata.items():
+        for ent in entry.get("entities", []):
+            index.setdefault(str(ent).lower(), []).append(name)
+    return index
+
+
+def auto_link_entity_edges(metadata, name, entities, max_per_entity=5, entity_index=None):
     """Create entity edges linking `name` to memories sharing any entity.
 
     Idempotent: drops existing type='entity' edges from `name` first, then
     re-adds from the current entity set. Returns the updated references list
-    (manual string refs are preserved; typed dicts are the auto entity edges)."""
+    (manual string refs are preserved; typed dicts are the auto entity edges).
+    Pass `entity_index` from build_entity_index() when linking several memories
+    in one pass; omit it for a single call and the index is built here."""
     refs = metadata[name].get("references", [])
     refs = [r for r in refs if not (isinstance(r, dict) and r.get("type") == "entity")]
     if entities:
-        entity_index = {}
-        for other, entry in metadata.items():
-            if other == name:
-                continue
-            for ent in entry.get("entities", []):
-                entity_index.setdefault(str(ent).lower(), []).append(other)
+        if entity_index is None:
+            entity_index = build_entity_index(metadata)
         seen = set()
         for ent in entities:
-            for other in entity_index.get(str(ent).lower(), [])[:max_per_entity]:
-                if other in seen:
+            added = 0
+            # Walk the bucket and stop at the cap instead of copying it: a dense
+            # entity (many memories sharing one term) made the copy quadratic.
+            for other in entity_index.get(str(ent).lower(), ()):
+                if other == name or other in seen:
                     continue
                 seen.add(other)
                 refs.append({"to": other, "type": "entity", "weight": 1.0, "entity": ent})
+                added += 1
+                if added >= max_per_entity:
+                    break
     metadata[name]["references"] = refs
     return refs
 
@@ -572,11 +693,38 @@ def generate_index_md(metadata):
         rw_line = ", ".join(rw) if rw else "(none)"
         out_deg = len(entry.get("references", []))
         score = scores[name]
-        lines.append(f"- [{name}]({name}.md) — {desc}")
+        topic, detail = split_description(desc)
+        lines.append(f"- [{name}]({name}.md) — {topic or desc}")
+        if topic and detail:
+            lines.append(f"  detail: {detail}")
         lines.append(f"  read-when: {rw_line}")
         lines.append(f"  refs: in {in_degree[name]}, out {out_deg} · score: {score:.1f}")
         lines.append("")
     return "\n".join(lines)
+
+
+def description_gist(desc, limit=HOTLIST_DESC_LIMIT):
+    """Return the scannable topic of a description for the hot list.
+
+    New entries carry the curation separator (`topic | detail`), so the topic is
+    exact. Older entries predate it; for those the first colon/dot clause is the
+    topic when it fits, then the last clause boundary, then a word boundary."""
+    topic, detail = split_description(desc)
+    if topic:
+        return topic if len(topic) <= limit else topic[:limit].rstrip() + "…"
+    text = detail
+    if len(text) <= limit:
+        return text
+    head = text[: limit + 1]
+    for pattern in (r":\s", r"\.\s"):
+        match = re.search(pattern, head)
+        if match:
+            return text[: match.start()].strip()
+    head = text[:limit]
+    boundaries = list(re.finditer(r"[,;—]\s", head))
+    if boundaries:
+        return head[: boundaries[-1].start()].rstrip()
+    return head.rsplit(" ", 1)[0].rstrip() + "…"
 
 
 def hot_list_lines(metadata, budget=HOTLIST_BUDGET):
@@ -586,10 +734,10 @@ def hot_list_lines(metadata, budget=HOTLIST_BUDGET):
     lines = []
     used = 0
     for name, entry in sorted_entries:
-        desc = entry.get("description", "")
+        desc = description_gist(entry.get("description", ""))
         line = f"- [{name}]({name}.md) — {desc}"
         if used + len(line) > budget:
-            break
+            continue
         lines.append(line)
         used += len(line) + 1
     return lines
